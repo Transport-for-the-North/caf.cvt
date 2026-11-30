@@ -2,6 +2,7 @@
 
 # LOAD LIBRARIES
 import base64
+import datetime
 import gc
 import json
 import logging
@@ -26,6 +27,7 @@ LOG = logging.getLogger(__name__)
 
 _SUCCESS_STATUS_CODE = 200
 
+# TODO (DJ): Update scenario definitions when new scenarios are fully integrated
 _CHESS_SCAPE_SCENARIOS = {
     definitions.Scenarios.CURRENT: {
         "rcp": "rcp85",
@@ -106,25 +108,38 @@ def _clean_extreme_weather(config: model_config.Config, boundary: gpd.GeoDataFra
     ceda_token = _get_ceda_token(
         url=config.parameters.chess_scape.token_url,
         username=config.parameters.chess_scape.username,
-        password=config.parameters.chess_scape.password
+        password=config.parameters.chess_scape.password,
+        token=config.parameters.chess_scape.token,
+        token_expiry=config.parameters.chess_scape.token_expiry
     )
-
-    session = requests.Session()
-    session.headers.update({"Authorization": f"Bearer {ceda_token}"})
 
     _clean_chess_scape(
         config=config,
         boundary=boundary,
-        session=session,
+        token=ceda_token
     )
 
     LOG.info("Finished cleaning extreme weather data.")
 
 
 
-def _get_ceda_token(url: str, username: str, password: str) -> str:
+def _get_ceda_token(
+        url: str,
+        username: str,
+        password: str,
+        token: str | None = None,
+        token_expiry: str | None = None
+    ) -> str:
     """Get CEDA access token for authentication to the API."""
-    LOG.info("Requesting CEDA API access token")
+    if token is not None and token_expiry is not None:
+        expiry_date = datetime.datetime.strptime(token_expiry, "%d-%m-%Y %H:%M:%S")
+        if expiry_date < datetime.datetime.now():
+            LOG.info("Pre-generated CEDA API token has expired.")
+        else:
+            LOG.info("Using pre-generated CEDA API token")
+            return token
+
+    LOG.info("No valid token provided. Requesting CEDA API access token")
     token = base64.b64encode(f"{username}:{password}".encode()).decode('ascii')
     headers = {
         "Authorization": f"Basic {token}"
@@ -133,6 +148,7 @@ def _get_ceda_token(url: str, username: str, password: str) -> str:
         response = requests.request("POST", url, headers=headers, timeout=10)
     except requests.exceptions.Timeout as e:
         raise RuntimeError("Request to CEDA API timed out.") from e
+
     response_data = json.loads(response.text)
     if response.status_code == _SUCCESS_STATUS_CODE:
         return response_data["access_token"]
@@ -177,11 +193,9 @@ def _read_clean_chess_scape_file(
             ) as ds:
                 data = ds[variable]
                 min_x, min_y, max_x, max_y = bounds
-                x_is_ascending = bool((data["x"][0] <= data["x"][-1]).item())
-                y_is_ascending = bool((data["y"][0] <= data["y"][-1]).item())
                 data = data.sel(
-                    x=slice(min_x, max_x) if x_is_ascending else slice(max_x, min_x),
-                    y=slice(min_y, max_y) if y_is_ascending else slice(max_y, min_y),
+                    x=slice(min_x, max_x),
+                    y=slice(min_y, max_y)
                 )
                 cleaned = (
                     data
@@ -190,7 +204,7 @@ def _read_clean_chess_scape_file(
                 )
                 return cleaned.load()
         except Exception as e:
-            if "429" not in str(e):
+            if "429" not in str(e) and "RetryError" not in str(type(e)):
                 raise
             wait = 2 ** attempt
             LOG.warning(
@@ -219,11 +233,12 @@ def _process_variable_for_scenario(
 
     params = _CHESS_SCAPE_SCENARIOS[scenario]
     LOG.info(
-        "Reading CHESS-SCAPE data for %s variable, %s scenario (%s %s)",
+        "Reading CHESS-SCAPE data for %s variable, %s scenario (%s %s-%s)",
         variable,
         scenario,
         params["rcp"],
-        params["period"]
+        params["period"][0],
+        params["period"][-1]
     )
     monthly_data = []
     for year in params["period"]:
@@ -255,7 +270,7 @@ def _process_variable_for_scenario(
 def _clean_chess_scape(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame,
-    session: requests.Session,
+    token: str,
 ) -> None:
     """Read, clean, and write CHESS-SCAPE variables for all configured scenarios."""
     bounds = boundary.total_bounds
@@ -263,6 +278,10 @@ def _clean_chess_scape(
     for variable in config.parameters.chess_scape.variables:
         LOG.info("Cleaning CHESS-SCAPE %s data.", variable)
         for scenario in _CHESS_SCAPE_SCENARIOS:
+            if scenario == definitions.Scenarios.CURRENT:
+                continue
+            session = requests.Session() # Create a new session for each scenario
+            session.headers.update({"Authorization": f"Bearer {token}"})
             variable_scenario = _process_variable_for_scenario(
                 scenario=scenario,
                 max_retries=config.parameters.chess_scape.max_access_retries,

@@ -858,12 +858,16 @@ class ChessScapeConfig(ctk.BaseConfig):
 
     Attributes
     ----------
+    token : str | None = None
+        Pre-generated CEDA API token, if available.
+    token_expiry : str | None = None
+        Expiry date of the pre-generated CEDA API token.
     token_url : str
-        URL to obtain the CHESS-SCAPE API token.
+        URL to obtain the CEDA API token.
     username : str
-        Username for CHESS-SCAPE API authentication.
+        Username for CEDA API authentication.
     password : str
-        Password for CHESS-SCAPE API authentication.
+        Password for CEDA API authentication.
     max_access_retries : int
         Maximum number of retries for accessing a CHESS-SCAPE dataset.
     sentinel : float
@@ -872,12 +876,22 @@ class ChessScapeConfig(ctk.BaseConfig):
         List of CHESS-SCAPE climate variables to process.
     """
 
+    token: str | None = None
+    token_expiry: str | None = None
     token_url: str
     username: str
     password: str
     max_access_retries: int
     sentinel: float
     variables: list[str]
+
+    # Empty yaml values are loaded as strings, so need to convert to None
+    @pydantic.field_validator("token", "token_expiry", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v: str) -> str | None:
+        if v == "":
+            return None
+        return v
 
 class ParameterConfig(ctk.BaseConfig):
     """Configuration for model parameters.

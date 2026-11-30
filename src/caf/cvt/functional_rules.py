@@ -14,6 +14,7 @@ import pandas as pd
 import rasterio
 import shapely
 import sklearn
+import xarray as xr
 import xyzservices
 from pyogrio.errors import DataLayerError, DataSourceError
 from rasterio.features import rasterize
@@ -697,7 +698,7 @@ def _extreme_weather_index(config: model_config.Config) -> None:
     LOG.info("Calculating extreme weather risk index...")
     hazard_grid = gpd.read_file(config.paths.hazard_grid_model_input)
 
-    extreme_heat = _extreme_heat_index(config, hazard_grid)
+    extreme_heat = _extreme_heat_index(config, "tasmax")
     extreme_cold = _extreme_cold_index(config, hazard_grid)
     drought = _drought_index(config, hazard_grid)
     storm = _storm_index(config, hazard_grid)
@@ -800,10 +801,25 @@ def _extreme_weather_index(config: model_config.Config) -> None:
 
 
 def _extreme_heat_index(
-    config: model_config.Config, hazard_grid: gpd.GeoDataFrame
+    config: model_config.Config, variable: str,
 ) -> gpd.GeoDataFrame:
     """Combine several datasets into extreme heat index by merging on their hazard grid."""
     LOG.info("Calculating extreme heat index...")
+    for scenario in [
+        Scenarios.CURRENT,
+        f"{Scenarios.FUTURE}_2deg",
+        f"{Scenarios.FUTURE}_4deg"
+    ]:
+        tasmax = xr.open_dataset(config.paths.chess_scape_model_input(variable, scenario))
+
+        # Calculate intensity
+
+        # Calculate frequency of extreme temperatures, hot summer days (>30) and extreme summer days (>35)
+
+        # Combine into single extreme heat index
+
+
+
     temp_max = pd.read_csv(config.paths.summer_max_temperature_model_input)
     hsd = pd.read_csv(config.paths.hot_summer_days_model_input)
     esd = pd.read_csv(config.paths.extreme_summer_days_model_input)
