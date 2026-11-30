@@ -1,12 +1,15 @@
 """Module for setting up the model configuration."""
 
+import dataclasses
 import pathlib
 from typing import ClassVar, Self, cast
 
+import geopandas as gpd
 import caf.toolkit as ctk
 import pydantic
 
 from caf.cvt.definitions import (
+    BNG_CRS,
     AssetTypes,
     DroughtCols,
     ExtremeColdCols,
@@ -16,6 +19,7 @@ from caf.cvt.definitions import (
     FloodingTypes,
     GroundStabilityLikelihoodCols,
     MainHazardLikelihoodCols,
+    ModelRailCols,
     OSRailStructure,
     OSRoadStructure,
     RiskColumn,
@@ -479,6 +483,29 @@ class Road(ctk.BaseConfig):
     mm_highways: ZipFileEntry
     noham: pathlib.Path
     model_roads: ModelRoadsEntry
+    
+
+
+@dataclasses.dataclass
+class RailModelShapeFile:
+    path: pydantic.FilePath
+    a_col: str = "A"
+    b_col: str = "B"
+    cost_col: str = "DISTANCE"
+
+    def load(self, boundary: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
+        """Load the rail model links shapefile"""
+        data = gpd.read_file(self.path, mask=boundary)[
+            [self.a_col, self.b_col, self.cost_col, "geometry"]
+        ]
+        data = data.to_crs(BNG_CRS).rename(
+            columns={
+                self.a_col: ModelRailCols.A_NODE,
+                self.b_col: ModelRailCols.B_NODE,
+                self.cost_col: ModelRailCols.COST,
+            }
+        )
+        return data.set_index([ModelRailCols.A_NODE, ModelRailCols.B_NODE])
 
 
 class Rail(ctk.BaseConfig):
@@ -490,7 +517,8 @@ class Rail(ctk.BaseConfig):
         Configuration for the rail links zip file entry.
     """
 
-    rail_links: ZipFileEntry
+    os_rail_links: ZipFileEntry
+    model_rail_links: RailModelShapeFile | None = None
 
 
 class Other(ctk.BaseConfig):
@@ -824,6 +852,7 @@ class SwitchConfig(ctk.BaseConfig):
     all_roads: bool
     noham_roads: bool
     model_roads: bool
+    model_rail: bool
     passenger_rail: bool
     freight_rail: bool
     airports: bool
@@ -862,6 +891,7 @@ class SwitchConfig(ctk.BaseConfig):
                 self.noham_roads,
                 self.model_roads,
                 self.passenger_rail,
+                self.model_rail,
                 self.freight_rail,
                 self.airports,
                 self.bus_stops,

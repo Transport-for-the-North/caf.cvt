@@ -887,6 +887,7 @@ def _passenger_rail_risk(
 ) -> None:
     """Intersect passenger rail network with hazard to assign risk, clean and write to file."""
     LOG.info("Layering passenger rail network with hazard likelihood...")
+    
     passenger_rail_network = gpd.read_file(config.paths.passenger_rail_model_input)
 
     if passenger_rail_network.empty:

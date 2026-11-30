@@ -53,6 +53,11 @@ def clean_infrastructure(config: model_config.Config, boundary: gpd.GeoDataFrame
 
     _clean_rail(config, rail_links)
 
+    if config.switches.model_rail:
+        if config.infrastructure.rail.model_rail_links is None:
+            raise ValueError("If model rail switch is on, model rail links must be provided.")
+        config.infrastructure.rail.model_rail_links.load(boundary)
+
     any_transport_sites = any(
         [
             config.switches.airports,
@@ -391,8 +396,8 @@ def _get_rail_links(
 ) -> gpd.GeoDataFrame:
     """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
     rail_links = gpd.read_file(
-        f"zip://{config.paths.raw_input / config.infrastructure.rail.rail_links.zip_path}!"
-        f"{config.infrastructure.rail.rail_links.file_path}",
+        f"zip://{config.paths.raw_input / config.infrastructure.rail.os_rail_links.zip_path}!"
+        f"{config.infrastructure.rail.os_rail_links.file_path}",
         mask=boundary,
         columns=[col.value for col in definitions.OSRailCols],
     )
@@ -491,6 +496,7 @@ def _clean_freight_rail(config: model_config.Config, rail_links: gpd.GeoDataFram
         freight_rail,
         config.paths.freight_rail_model_input,
     )
+    return freight_rail
 
 
 ### OTHER

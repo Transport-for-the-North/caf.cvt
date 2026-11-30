@@ -295,6 +295,11 @@ class NoHAMRoadCols(enum.StrEnum):
     LINK_ID = "link_id"
 
 
+class ModelRailCols(enum.StrEnum):
+    A_NODE = "A"
+    B_NODE = "B"
+    COST = "cost"
+
 class OSRailCols(enum.StrEnum):
     """Definitions for OS rail columns."""
 
