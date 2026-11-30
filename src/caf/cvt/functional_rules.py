@@ -28,7 +28,6 @@ from caf.cvt.definitions import (
     RASTER_UNAVAILABLE,
     DroughtCols,
     ExtremeColdCols,
-    ExtremeHeatCols,
     ExtremeWeatherLikelihoodCols,
     FloodingBands,
     FloodingLikelihoodCols,
@@ -60,6 +59,11 @@ warnings.filterwarnings(
 
 # MODULE CONSTANTS
 
+_INTENSITY_QUANTILE = 0.99
+
+_HOT_DAY_THRESHOLD_C = 30
+_EXTREME_DAY_THRESHOLD_C = 35
+
 _EXTREME_HEAT_RISK_THRESHOLD = 30
 
 _EXTREME_COLD_RISK_THRESHOLD = 0
@@ -81,6 +85,7 @@ _COASTAL_EROSION_YEAR_SCENARIO_MAP = {"2055": Scenarios.CURRENT, "2105": Scenari
 _NUM_TILES_DONE = 0
 _FLOODING_PIXEL_SIZE_M = 2
 _FLOODING_TILE_SIZE_PIXELS = 2048
+_KELVIN_TO_CELSIUS_OFFSET = 273.15
 
 _PLOT_ALPHA_BASEMAP = 0.7
 _PLOT_ALPHA_NO_BASEMAP = 1.0
@@ -89,6 +94,43 @@ CARTO_POSITRON_LIGHT = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.
 CARTO_API_KEY = "cb1_2ruq_1_a41dfaf6a0142c853f2d6bf8"
 
 ### GENERAL FUNCTIONS
+
+
+def _calculate_climate_intensity(
+    climate_data: xr.DataArray,
+    quantile: float = 0.99,
+) -> xr.DataArray:
+    """Calculate climate intensity as a percentile over time for each grid cell."""
+    if not 0 < quantile < 1:
+        raise ValueError("quantile must be between 0 and 1.")
+    return climate_data.quantile(quantile, dim="time", skipna=True)
+
+
+def _calculate_threshold_frequency(
+    climate_data: xr.DataArray,
+    thresholds: dict[str, float],
+    *,
+    comparison: str = "above",
+) -> xr.Dataset:
+    """Calculate average annual threshold-event frequency for each CHESS-SCAPE grid cell."""
+    if not thresholds:
+        raise ValueError("thresholds must contain at least one threshold.")
+    if comparison not in {"above", "below"}:
+        raise ValueError("comparison must be either 'above' or 'below'.")
+    frequency_data = {}
+
+    for metric_name, threshold in thresholds.items():
+        if comparison == "above":
+            threshold_events = climate_data > threshold
+        else:
+            threshold_events = climate_data < threshold
+
+        frequency_data[metric_name] = threshold_events.groupby("time.year").sum(
+            dim="time"
+        ).mean(dim="year")
+
+    return xr.Dataset(frequency_data)
+
 
 
 def min_max_scaling_pair(
@@ -696,12 +738,10 @@ def apply_functional_rules(config: model_config.Config, boundary: gpd.GeoDataFra
 def _extreme_weather_index(config: model_config.Config) -> None:
     """Combine extreme heat, extreme cold, drought and storm indexes into a single index."""
     LOG.info("Calculating extreme weather risk index...")
-    hazard_grid = gpd.read_file(config.paths.hazard_grid_model_input)
-
     extreme_heat = _extreme_heat_index(config, "tasmax")
-    extreme_cold = _extreme_cold_index(config, hazard_grid)
-    drought = _drought_index(config, hazard_grid)
-    storm = _storm_index(config, hazard_grid)
+    extreme_cold = _extreme_cold_index(config)
+    drought = _drought_index(config)
+    storm = _storm_index(config)
 
     LOG.info("Combining extreme heat, extreme cold, drought and storm indexes.")
     extreme_heat_cold = extreme_heat[
@@ -726,7 +766,7 @@ def _extreme_weather_index(config: model_config.Config) -> None:
     )
 
     extreme_heat_cold = gpd.GeoDataFrame(
-        extreme_heat_cold, geometry=GEOMETRY_COL, crs=hazard_grid.crs
+        extreme_heat_cold, geometry=GEOMETRY_COL, crs=BNG_CRS
     )
     extreme_heat_cold = extreme_heat_cold.drop(columns=["grid_id", "part"])
 
@@ -810,83 +850,47 @@ def _extreme_heat_index(
         f"{Scenarios.FUTURE}_2deg",
         f"{Scenarios.FUTURE}_4deg"
     ]:
-        tasmax = xr.open_dataset(config.paths.chess_scape_model_input(variable, scenario))
-
-        # Calculate intensity
-
-        # Calculate frequency of extreme temperatures, hot summer days (>30) and extreme summer days (>35)
-
-        # Combine into single extreme heat index
-
-
-
-    temp_max = pd.read_csv(config.paths.summer_max_temperature_model_input)
-    hsd = pd.read_csv(config.paths.hot_summer_days_model_input)
-    esd = pd.read_csv(config.paths.extreme_summer_days_model_input)
-
-    extreme_heat = _merge_on_key([temp_max, hsd, esd], hazard_grid, "grid_id")
-
-    extreme_heat = _calculate_risk_threshold(
-        extreme_heat,
-        ExtremeHeatCols.MAX_TEMP_SUMMER,
-        ExtremeHeatCols.MAX_TEMP_SUMMER,
-        _EXTREME_HEAT_RISK_THRESHOLD,
-    )
-
-    feature_range = (config.parameters.score_min, config.parameters.score_max)
-    extreme_heat = min_max_scaling_pair(
-        extreme_heat,
-        [
-            (
-                f"{ExtremeHeatCols.MAX_TEMP_SUMMER}_{Scenarios.CURRENT}",
-                f"{ExtremeHeatCols.MAX_TEMP_SUMMER}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{ExtremeHeatCols.HOT_SUMMER_DAYS}_{Scenarios.CURRENT}",
-                f"{ExtremeHeatCols.HOT_SUMMER_DAYS}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{ExtremeHeatCols.EXTREME_SUMMER_DAYS}_{Scenarios.CURRENT}",
-                f"{ExtremeHeatCols.EXTREME_SUMMER_DAYS}_{Scenarios.FUTURE}",
-            ),
-        ],
-        feature_range,
-    )
-
-    extreme_heat = calculate_composite_score(
-        extreme_heat,
-        config.weights.extreme_weather_sub_hazard_weights(
-            ExtremeWeatherLikelihoodCols.EXTREME_HEAT
-        ),
-        ExtremeWeatherLikelihoodCols.EXTREME_HEAT,
-    )
-
-    extreme_heat = min_max_scaling_pair(
-        extreme_heat,
-        [
-            (
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.FUTURE}",
+        LOG.info("Processing scenario: %s", scenario)
+        with xr.open_dataset(
+            config.paths.chess_scape_model_input(variable, scenario)
+        ) as tasmax:
+            tasmax_data = tasmax[variable] - _KELVIN_TO_CELSIUS_OFFSET
+            # Intensity is a period-wide percentile
+            intensity = _calculate_climate_intensity(
+                tasmax_data,
+                quantile=_INTENSITY_QUANTILE,
             )
-        ],
-        feature_range,
-    )
+            # Frequency is annualised, then averaged across the 20 year period
+            frequency = _calculate_threshold_frequency(
+                tasmax_data,
+                thresholds={
+                    "hot_day_frequency": _HOT_DAY_THRESHOLD_C,
+                    "extreme_day_frequency": _EXTREME_DAY_THRESHOLD_C,
+                },
+                comparison="above",
+            )
+            tasmax_agg = xr.Dataset(
+                data_vars={
+                    "extreme_heat_intensity": intensity,
+                    "hot_day_frequency": frequency["hot_day_frequency"],
+                    "extreme_day_frequency": frequency["extreme_day_frequency"],
+                }
+            )
 
-    LOG.info("Extreme heat index calculation complete.")
-    extreme_heat = gpd.GeoDataFrame(extreme_heat, geometry=GEOMETRY_COL, crs=hazard_grid.crs)
 
-    _validate_index(
-        extreme_heat,
-        [*ExtremeHeatCols, ExtremeWeatherLikelihoodCols.EXTREME_HEAT],
-        feature_range,
-    )
+        # Calculate intensity as 99th percentile temperature, use thresholds to classify into
+        # 1-5 intensity score
 
-    _audit_index(
-        extreme_heat,
-        [*ExtremeHeatCols, ExtremeWeatherLikelihoodCols.EXTREME_HEAT],
-        config.paths.extreme_heat_audit,
-        feature_range,
-    )
+        # Calculate frequency of extreme temperatures, hot summer days (>30) and extreme summer
+        # days (>35). Combine HSD and ESD into frequency index, weighting ESD more heavily,
+        # then classify into 1-5 frequency score
+
+        # Combine into single extreme heat index, likelihood score. using matrix as in CCRA
+        # giving score 1-5
+
+        LOG.info("Placeholder")
+
+    extreme_heat = pd.DataFrame()
 
     return extreme_heat
 

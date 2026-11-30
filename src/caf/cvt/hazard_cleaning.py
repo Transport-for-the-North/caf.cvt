@@ -13,7 +13,9 @@ import warnings
 
 import fiona
 import geopandas as gpd
+import numpy as np
 import pandas as pd
+import rasterio
 import requests
 import xarray as xr
 
@@ -181,8 +183,10 @@ def _read_clean_chess_scape_file(
     variable: str,
     sentinel: float,
     bounds: tuple[float, float, float, float],
+    boundary: gpd.GeoDataFrame,
+    boundary_mask: xr.DataArray | None,
     session: requests.Session,
-) -> xr.DataArray:
+) -> tuple[xr.DataArray, xr.DataArray]:
     """Read and clean CHESS-SCAPE climate data for a given RCP, year, month, and variable."""
     for attempt in range(max_retries):
         try:
@@ -197,12 +201,17 @@ def _read_clean_chess_scape_file(
                     x=slice(min_x, max_x),
                     y=slice(min_y, max_y)
                 )
+                if boundary_mask is None:
+                    boundary_mask = _build_chess_scape_boundary_mask(data, boundary)
+                data = data.where(boundary_mask, drop=True)
                 cleaned = (
                     data
                     .where(data != sentinel)
                     .drop_vars(["lat", "lon"], errors="ignore")
                 )
-                return cleaned.load()
+                valid_cells = cleaned.notnull().any(dim="time")
+                cleaned = cleaned.where(valid_cells, drop=True)
+                return cleaned.load(), boundary_mask
         except Exception as e:
             if "429" not in str(e) and "RetryError" not in str(type(e)):
                 raise
@@ -218,14 +227,60 @@ def _read_clean_chess_scape_file(
     raise RuntimeError("Failed to open CHESS-SCAPE dataset after multiple retries.")
 
 
+def _build_chess_scape_boundary_mask(
+    climate_data: xr.DataArray,
+    boundary: gpd.GeoDataFrame,
+) -> xr.DataArray:
+    """Build a reusable CHESS-SCAPE mask for cells intersecting the boundary."""
+    boundary_bng = boundary.to_crs(definitions.BNG_CRS)
+    geometry = boundary_bng.geometry.union_all()
+
+    x_values = climate_data["x"].to_numpy()
+    y_values = climate_data["y"].to_numpy()
+
+    if x_values.size < 2 or y_values.size < 2:
+        raise ValueError("CHESS-SCAPE data must contain at least two x and y values.")
+
+    # Estimate grid cell size based on differences between consecutive x and y values
+    dx = float(np.abs(np.diff(x_values)).mean())
+    dy = float(np.abs(np.diff(y_values)).mean())
+
+    x_min = float(x_values.min()) - (dx / 2)
+    y_max = float(y_values.max()) + (dy / 2)
+    transform = rasterio.transform.from_origin(x_min, y_max, dx, dy)
+
+    mask = rasterio.features.rasterize( # Calculate mask for cells intersecting the boundary
+        [(geometry, 1)],
+        out_shape=(len(y_values), len(x_values)),
+        transform=transform,
+        fill=0,
+        all_touched=True,
+        dtype="uint8",
+    ).astype(bool)
+
+    # Align mask with CHESS-SCAPE grid orientation
+    if y_values[0] < y_values[-1]:
+        mask = np.flipud(mask)
+    if x_values[0] > x_values[-1]:
+        mask = np.fliplr(mask)
+
+    return xr.DataArray(
+        mask,
+        coords={"y": climate_data["y"], "x": climate_data["x"]},
+        dims=("y", "x"),
+    )
+
+
 def _process_variable_for_scenario(
     scenario: str,
     max_retries: int,
     variable: str,
     sentinel: float,
     bounds: tuple[float, float, float, float],
+    boundary: gpd.GeoDataFrame,
+    boundary_mask: xr.DataArray | None,
     session: requests.Session,
-) -> xr.DataArray:
+) -> tuple[xr.DataArray, xr.DataArray]:
     """Read and clean CHESS-SCAPE climate data for variable in entire scenario period."""
     if scenario not in _CHESS_SCAPE_SCENARIOS:
         valid = ", ".join(_CHESS_SCAPE_SCENARIOS)
@@ -252,19 +307,20 @@ def _process_variable_for_scenario(
                 month,
                 variable
             )
-            monthly_data.append(
-                _read_clean_chess_scape_file(
-                    url,
-                    max_retries,
-                    variable,
-                    sentinel,
-                    bounds,
-                    session,
-                )
+            month_data, boundary_mask = _read_clean_chess_scape_file(
+                url,
+                max_retries,
+                variable,
+                sentinel,
+                bounds,
+                boundary,
+                boundary_mask,
+                session,
             )
+            monthly_data.append(month_data)
     if not monthly_data:
         raise ValueError(f"No CHESS-SCAPE time slices found for scenario '{scenario}'.")
-    return xr.concat(monthly_data, dim="time").sortby("time")
+    return xr.concat(monthly_data, dim="time").sortby("time"), boundary_mask
 
 
 def _clean_chess_scape(
@@ -274,20 +330,21 @@ def _clean_chess_scape(
 ) -> None:
     """Read, clean, and write CHESS-SCAPE variables for all configured scenarios."""
     bounds = boundary.total_bounds
+    boundary_mask: xr.DataArray | None = None
 
     for variable in config.parameters.chess_scape.variables:
         LOG.info("Cleaning CHESS-SCAPE %s data.", variable)
         for scenario in _CHESS_SCAPE_SCENARIOS:
-            if scenario == definitions.Scenarios.CURRENT:
-                continue
             session = requests.Session() # Create a new session for each scenario
             session.headers.update({"Authorization": f"Bearer {token}"})
-            variable_scenario = _process_variable_for_scenario(
+            variable_scenario, boundary_mask = _process_variable_for_scenario(
                 scenario=scenario,
                 max_retries=config.parameters.chess_scape.max_access_retries,
                 variable=variable,
                 sentinel=config.parameters.chess_scape.sentinel,
                 bounds=bounds,
+                boundary=boundary,
+                boundary_mask=boundary_mask,
                 session=session,
             )
             variable_scenario.to_netcdf(
