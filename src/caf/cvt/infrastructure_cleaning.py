@@ -3,7 +3,6 @@
 # LOAD LIBRARIES
 
 import logging
-import zipfile
 
 import geopandas as gpd
 import pandas as pd
@@ -105,54 +104,10 @@ def _clean_roads(config: model_config.Config, boundary: gpd.GeoDataFrame) -> Non
         LOG.info("Finished cleaning roads data.")
 
 
-def _clean_os_roads(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Read and clean OS Open Roads dataset, then write to file."""
-    os_road = gpd.read_file(
-        f"zip://{config.paths.raw_input / config.infrastructure.road.os_road.zip_path}!"
-        f"{config.infrastructure.road.os_road.file_path.as_posix()}",
-        mask=boundary,
-        columns=[col.value for col in definitions.OSRoadCols],
-        layer=definitions.OSRoadCols.get_layer_name(),
-    )
-    os_road = _populate_os_road_structure(config, os_road)
-    len_before_filter = len(os_road)
-    os_road = os_road.drop_duplicates(
-        subset=[definitions.OSRoadCols.ID, definitions.GEOMETRY_COL]
-    )
-    os_road = os_road.rename(columns={definitions.OSRoadCols.ID: definitions.ID_COL})
-    os_road = os_road.replace(0, definitions.NA_COL)
-    os_road = cleaning_funcs.validate_geometries(os_road)
-    os_road = cleaning_funcs.clip_to_boundary(os_road, boundary)
-    filter_removed = len_before_filter - len(os_road)
-    LOG.debug(
-        "OS roads filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        os_road,
-        config.paths.os_road_model_input,
-    )
-
-
 def _populate_os_road_structure(
-    config: model_config.Config, os_road: gpd.GeoDataFrame
+    os_road: gpd.GeoDataFrame, mm_highways: gpd.GeoDataFrame, os_road_lookup: pd.DataFrame
 ) -> gpd.GeoDataFrame:
     """Populate OS road structure column based on MasterMap Highways data."""
-    mm_highways = gpd.read_file(
-        f"zip://{config.paths.raw_input / config.infrastructure.road.mm_highways.zip_path}!"
-        f"{config.infrastructure.road.mm_highways.file_path.as_posix()}",
-        columns=[
-            definitions.MasterMapHighwaysCols.ID,
-            definitions.MasterMapHighwaysCols.ROAD_STRUCTURE,
-            definitions.MasterMapHighwaysCols.START_GRADE_SEPARATION,
-            definitions.MasterMapHighwaysCols.END_GRADE_SEPARATION,
-        ],
-        layer=definitions.MasterMapHighwaysCols.get_layer_name(),
-        ignore_geometry=True,
-    )
-
     # Filter to only include bridges (grade separation >= 1 and not tunnels)
     mm_highways = mm_highways[
         (
@@ -167,24 +122,6 @@ def _populate_os_road_structure(
     mm_highways.loc[:, definitions.MasterMapHighwaysCols.ROAD_STRUCTURE] = (
         definitions.OSRoadStructure.BRIDGE
     )
-
-    with (
-        zipfile.ZipFile(
-            config.paths.raw_input / config.infrastructure.road.os_road_lookup.outer_zip_path
-        ) as outer,
-        outer.open(
-            config.infrastructure.road.os_road_lookup.inner_zip_path.as_posix()
-        ) as inner_zip_bytes,
-        zipfile.ZipFile(inner_zip_bytes) as inner,
-        inner.open(config.infrastructure.road.os_road_lookup.file_path.as_posix()) as csv_file,
-    ):
-        os_road_lookup = pd.read_csv(
-            csv_file,
-            usecols=[
-                definitions.OSRoadLookupCols.MASTERMAP_ID,
-                definitions.OSRoadLookupCols.OS_OPEN_ROADS_ID,
-            ],
-        )
 
     bridges_in_mm = len(mm_highways)
     os_road_lookup = os_road_lookup[

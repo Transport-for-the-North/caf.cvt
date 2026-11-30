@@ -300,6 +300,7 @@ class ModelRailCols(enum.StrEnum):
     B_NODE = "B"
     COST = "cost"
 
+
 class OSRailCols(enum.StrEnum):
     """Definitions for OS rail columns."""
 

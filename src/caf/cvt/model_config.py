@@ -2,12 +2,15 @@
 
 import dataclasses
 import pathlib
+import zipfile
 from typing import ClassVar, Self, cast
 
-import geopandas as gpd
 import caf.toolkit as ctk
+import geopandas as gpd
+import pandas as pd
 import pydantic
 
+from caf.cvt import cleaning_funcs, definitions, infrastructure_cleaning
 from caf.cvt.definitions import (
     BNG_CRS,
     AssetTypes,
@@ -44,6 +47,13 @@ class ZipFileEntry(ctk.BaseConfig):
     zip_path: pathlib.Path
     file_path: pathlib.Path
 
+    def path(self, root: pathlib.Path | None = None) -> str:
+        if root is not None:
+            path = root / self.zip_path
+        else:
+            path = self.zip_path
+        return f"zip://{path}!{self.file_path.as_posix()}"
+
 
 class NestedZipFileEntry(ctk.BaseConfig):
     """Configuration for a nested zip file entry.
@@ -61,6 +71,22 @@ class NestedZipFileEntry(ctk.BaseConfig):
     outer_zip_path: pathlib.Path
     inner_zip_path: pathlib.Path
     file_path: pathlib.Path
+
+    def read_csv(self, root: pathlib.Path, **kwargs) -> pd.DataFrame:
+        if root is None:
+            path = root / self.outer_zip_path
+        else:
+            path = self.outer_zip_path
+        with (
+            zipfile.ZipFile(path) as outer,
+            outer.open(self.inner_zip_path.as_posix()) as inner_zip_bytes,
+            zipfile.ZipFile(inner_zip_bytes) as inner,
+            inner.open(self.file_path.as_posix()) as csv_file,
+        ):
+            return pd.read_csv(
+                csv_file,
+                **kwargs,
+            )
 
 
 # -------------------------
@@ -483,7 +509,65 @@ class Road(ctk.BaseConfig):
     mm_highways: ZipFileEntry
     noham: pathlib.Path
     model_roads: ModelRoadsEntry
-    
+
+    def _clean_os_roads(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame,
+        intermediate_path: pathlib.Path,
+    ) -> None:
+        """Read and clean OS Open Roads dataset, then write to file."""
+        # config.paths.os_road_model_input
+        os_road = gpd.read_file(
+            self.os_road.path(raw_input),
+            mask=boundary,
+            columns=[col.value for col in definitions.OSRoadCols],
+            layer=definitions.OSRoadCols.get_layer_name(),
+        )
+        os_road = infrastructure_cleaning._populate_os_road_structure(
+            os_road,
+            gpd.read_file(
+                self.mm_highways.path(raw_input),
+                columns=[
+                    definitions.MasterMapHighwaysCols.ID,
+                    definitions.MasterMapHighwaysCols.ROAD_STRUCTURE,
+                    definitions.MasterMapHighwaysCols.START_GRADE_SEPARATION,
+                    definitions.MasterMapHighwaysCols.END_GRADE_SEPARATION,
+                ],
+                layer=definitions.MasterMapHighwaysCols.get_layer_name(),
+                ignore_geometry=True,
+            ),
+            self.os_road_lookup.read_csv(
+                raw_input,
+                {
+                    "usecols": [
+                        definitions.OSRoadLookupCols.MASTERMAP_ID,
+                        definitions.OSRoadLookupCols.OS_OPEN_ROADS_ID,
+                    ]
+                },
+            ),
+        )
+
+        len_before_filter = len(os_road)
+        os_road = os_road.drop_duplicates(
+            subset=[definitions.OSRoadCols.ID, definitions.GEOMETRY_COL]
+        )
+        os_road = os_road.rename(columns={definitions.OSRoadCols.ID: definitions.ID_COL})
+        os_road = os_road.replace(0, definitions.NA_COL)
+        os_road = cleaning_funcs.validate_geometries(os_road)
+        os_road = cleaning_funcs.clip_to_boundary(os_road, boundary)
+        filter_removed = len_before_filter - len(os_road)
+        LOG.debug(
+            "OS roads filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            os_road,
+            intermediate_path,
+        )
+        return od_road
 
 
 @dataclasses.dataclass
