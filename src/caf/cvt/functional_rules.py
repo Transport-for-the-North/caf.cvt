@@ -132,6 +132,19 @@ def _calculate_threshold_frequency(
     return xr.Dataset(frequency_data)
 
 
+def _threshold_classify(
+    climate_data: xr.DataArray,
+    thresholds: dict[str, dict[int, float]],
+) -> xr.DataArray:
+    """Classify climate data into score categories based on given thresholds."""
+    for metric_name, class_thresholds in thresholds.items():
+        classified = xr.full_like(climate_data, fill_value=0)
+        for class_value, threshold in sorted(class_thresholds.items()):
+            classified = classified.where(climate_data < threshold, class_value)
+
+    return classified
+
+
 
 def min_max_scaling_pair(
     data: pd.DataFrame,
@@ -875,6 +888,28 @@ def _extreme_heat_index(
                     "hot_day_frequency": frequency["hot_day_frequency"],
                     "extreme_day_frequency": frequency["extreme_day_frequency"],
                 }
+            )
+            # TODO (DJ): Update thresholds later
+            thresholds = {
+                "intensity": {
+                    1: 30.0,
+                    2: 32.5,
+                    3: 35.0,
+                    4: 37.5,
+                    5: 40.0
+                },
+                "frequency": {
+                    1: 2,
+                    2: 4,
+                    3: 6,
+                    4: 8,
+                    5: 10
+                }
+            }
+
+            tasmax_classified = _threshold_classify(
+                tasmax_agg,
+                thresholds=thresholds
             )
 
 

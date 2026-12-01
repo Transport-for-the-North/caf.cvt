@@ -47,6 +47,8 @@ _CHESS_SCAPE_SCENARIOS = {
 
 _MISSING_YEAR_MONTH = (2080, 12)
 
+_MINIMUM_GRID_SIZE = 2
+
 # WARNING FILTERS
 
 # This warning is raised by xarray when reading the .nc wind speed files. It does not change
@@ -56,6 +58,17 @@ warnings.filterwarnings(
     "ignore",
     message="numpy.ndarray size changed, may indicate binary incompatibility.*",
     category=RuntimeWarning,
+)
+
+# This warning is raised by xarray when reading when using pydap / webob to read .nc files
+# using the CEDA API, due to cgi being deprecated and slated for removal in python 3.13.
+# The latest versions use legacy-cgi, which is compatible with python 3.13 and above.
+# Therefore, this warning can be safely ignored for now.
+warnings.filterwarnings(
+    "ignore",
+    message=r".*'cgi' is deprecated and slated for removal in Python 3\.13.*",
+    category=DeprecationWarning,
+    module=r"webob\.compat",
 )
 
 ## HAZARDS
@@ -209,7 +222,8 @@ def _read_clean_chess_scape_file(
                     .where(data != sentinel)
                     .drop_vars(["lat", "lon"], errors="ignore")
                 )
-                valid_cells = cleaned.notnull().any(dim="time")
+                # Ruff prefers notna() to notnull(), but notna() unavailable for xr.DataArray
+                valid_cells = cleaned.notnull().any(dim="time")  # noqa: PD004
                 cleaned = cleaned.where(valid_cells, drop=True)
                 return cleaned.load(), boundary_mask
         except Exception as e:
@@ -223,6 +237,7 @@ def _read_clean_chess_scape_file(
                 max_retries,
             )
             time.sleep(wait)
+            continue
 
     raise RuntimeError("Failed to open CHESS-SCAPE dataset after multiple retries.")
 
@@ -238,7 +253,7 @@ def _build_chess_scape_boundary_mask(
     x_values = climate_data["x"].to_numpy()
     y_values = climate_data["y"].to_numpy()
 
-    if x_values.size < 2 or y_values.size < 2:
+    if x_values.size < _MINIMUM_GRID_SIZE or y_values.size < _MINIMUM_GRID_SIZE:
         raise ValueError("CHESS-SCAPE data must contain at least two x and y values.")
 
     # Estimate grid cell size based on differences between consecutive x and y values
