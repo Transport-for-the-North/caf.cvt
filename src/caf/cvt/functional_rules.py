@@ -59,18 +59,27 @@ warnings.filterwarnings(
 
 # MODULE CONSTANTS
 
+_NUM_MATRIX_VARIABLES = 2
+
 _INTENSITY_QUANTILE = 0.99
 
 _HOT_DAY_THRESHOLD_C = 30
 _EXTREME_DAY_THRESHOLD_C = 35
-
-_EXTREME_HEAT_RISK_THRESHOLD = 30
 
 _EXTREME_COLD_RISK_THRESHOLD = 0
 
 _WIND_SPEED_RISK_THRESHOLD_LOWER = 13.4  # 30 mph in m/s (should not exceed upper threshold)
 _WIND_SPEED_RISK_THRESHOLD_UPPER = 20.1  # 45 mph in m/s (should not exceed 25)
 _EXTREME_WIND_MAX = 25
+
+_CCRA_RISK_BANDS = {
+    1: (1, 2),
+    2: (3, 4),
+    3: (5, 9),
+    4: (10, 16),
+    5: (17, 25)
+
+}
 
 _DROUGHT_NEAREST_JOIN_MAX_DISTANCE = 10000
 
@@ -93,6 +102,7 @@ _PLOT_ALPHA_NO_BASEMAP = 1.0
 CARTO_POSITRON_LIGHT = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png?key="
 CARTO_API_KEY = "cb1_2ruq_1_a41dfaf6a0142c853f2d6bf8"
 
+
 ### GENERAL FUNCTIONS
 
 
@@ -103,7 +113,25 @@ def _calculate_climate_intensity(
     """Calculate climate intensity as a percentile over time for each grid cell."""
     if not 0 < quantile < 1:
         raise ValueError("quantile must be between 0 and 1.")
-    return climate_data.quantile(quantile, dim="time", skipna=True)
+    if (
+        "time" not in climate_data.dims
+        or "y" not in climate_data.dims
+        or "x" not in climate_data.dims
+    ):
+        raise ValueError("climate_data must include time, y, and x dimensions.")
+
+    # .stack here is appropriate for xarray DataArray rather than .melt
+    stacked = climate_data.stack(spatial_cell=("y", "x"))  # noqa: PD013
+    # .notnull here is appropriate for xarray DataArray rather than .notna
+    valid_stacked = stacked.where(stacked.notnull().any(dim="time"), drop=True)  # noqa: PD004
+
+    if valid_stacked.sizes.get("spatial_cell", 0) == 0: # If no valid cells exist
+        return xr.full_like(climate_data.isel(time=0, drop=True), np.nan, dtype=float)
+
+    intensity = valid_stacked.quantile(quantile, dim="time", skipna=True)
+    # .unstack here is appropriate for xarray DataArray rather than .pivot_table
+    intensity = intensity.unstack("spatial_cell")  # noqa: PD010
+    return intensity.drop_vars("quantile", errors="ignore")
 
 
 def _calculate_threshold_frequency(
@@ -118,6 +146,8 @@ def _calculate_threshold_frequency(
     if comparison not in {"above", "below"}:
         raise ValueError("comparison must be either 'above' or 'below'.")
     frequency_data = {}
+    # notnull() used instead of notna() for xarray DataArray compatibility
+    valid_cells = climate_data.notnull().any(dim="time")  # noqa: PD004
 
     for metric_name, threshold in thresholds.items():
         if comparison == "above":
@@ -125,24 +155,156 @@ def _calculate_threshold_frequency(
         else:
             threshold_events = climate_data < threshold
 
-        frequency_data[metric_name] = threshold_events.groupby("time.year").sum(
-            dim="time"
-        ).mean(dim="year")
+        threshold_events = threshold_events.where(climate_data.notnull())  # noqa: PD004
+
+        frequency = threshold_events.groupby("time.year").sum(dim="time", skipna=True).mean(
+            dim="year", skipna=True
+        )
+        frequency_data[metric_name] = frequency.where(valid_cells)
 
     return xr.Dataset(frequency_data)
 
 
+def _combine_climate_variables(
+    climate_data: xr.Dataset,
+    variable_weights: dict[str, float],
+    output_name: str,
+    *,
+    normalise_weights: bool = True,
+) -> xr.Dataset:
+    """Combine weighted climate variables into a single metric variable."""
+    if not isinstance(climate_data, xr.Dataset):
+        raise TypeError("climate_data must be an xarray.Dataset.")
+    if not variable_weights:
+        raise ValueError("variable_weights must contain at least one variable.")
+
+    missing_vars = [name for name in variable_weights if name not in climate_data.data_vars]
+    if missing_vars:
+        missing_vars_str = ", ".join(sorted(missing_vars))
+        raise ValueError(f"Variables not found for combination: {missing_vars_str}")
+
+    total_weight = sum(variable_weights.values())
+    if normalise_weights and total_weight <= 0:
+        raise ValueError("Sum of variable_weights must be greater than 0 when normalising.")
+
+    output = climate_data.copy()
+    first_var = next(iter(variable_weights))
+    combined = xr.zeros_like(output[first_var], dtype=float)
+
+    for variable_name, weight in variable_weights.items():
+        combined = combined + (output[variable_name] * weight)
+
+    if normalise_weights:
+        combined = combined / total_weight
+
+    output[output_name] = combined
+    return output
+
+
 def _threshold_classify(
-    climate_data: xr.DataArray,
+    climate_data: xr.Dataset,
     thresholds: dict[str, dict[int, float]],
-) -> xr.DataArray:
-    """Classify climate data into score categories based on given thresholds."""
+) -> xr.Dataset:
+    """Classify climate metric variables into score categories from threshold mappings."""
+    classified = xr.Dataset(coords=climate_data.coords)
+
     for metric_name, class_thresholds in thresholds.items():
-        classified = xr.full_like(climate_data, fill_value=0)
-        for class_value, threshold in sorted(class_thresholds.items()):
-            classified = classified.where(climate_data < threshold, class_value)
+        if not class_thresholds:
+            raise ValueError(f"Threshold mapping for '{metric_name}' cannot be empty.")
+
+        if metric_name in climate_data.data_vars:
+            target_vars = [metric_name]
+        elif metric_name == "intensity":
+            target_vars = [
+                name for name in climate_data.data_vars if name.endswith("_intensity")
+            ]
+        elif metric_name == "frequency":
+            target_vars = [
+                name for name in climate_data.data_vars if name.endswith("_frequency")
+            ]
+        else:
+            raise ValueError(f"Unknown metric key '{metric_name}' in thresholds mapping.")
+
+        if not target_vars:
+            raise ValueError(f"No target variables found for metric key '{metric_name}'.")
+
+        sorted_thresholds = sorted(class_thresholds.items())
+        base_class = sorted_thresholds[0][0]
+
+        for variable_name in target_vars:
+            data = climate_data[variable_name]
+            variable_class = xr.full_like(data, fill_value=np.nan, dtype=float)
+            variable_class = xr.where(
+                data.notnull(),  # noqa: PD004, notna() unavailable for xr.DataArray
+                base_class, # base class
+                variable_class
+            )
+            for class_value, threshold in sorted_thresholds:
+                variable_class = xr.where(data >= threshold, class_value, variable_class)
+            classified[f"{variable_name}_class"] = variable_class
 
     return classified
+
+
+def ccra_matrix_calculate(
+    climate_data: xr.Dataset,
+    matrix_variables: list,
+    composite_range: tuple[float, float],
+    output_name: str,
+) -> xr.Dataset:
+    """Calculate composite index using CCRA matrix with 1-5 values.
+
+    Calculate a composite index based on the product of two matrix variables, and classify
+    it according to predefined risk bands if the composite range is (1, 5).
+
+    Parameters
+    ----------
+    climate_data: xr.Dataset
+        Dataset containing the matrix variables.
+    matrix_variables: list
+        List of two variable names to be used in the matrix calculation.
+    composite_range: tuple[float, float]
+        Range of composite index values. Must be either (1, 5) or (1, 25).
+    output_name: str
+        Name of the output variable in the dataset.
+
+    Returns
+    -------
+    xr.Dataset
+        Dataset with the composite index added as a new variable.
+    """
+    if not isinstance(climate_data, xr.Dataset):
+        raise TypeError("climate_data must be an xarray.Dataset.")
+
+    if len(matrix_variables) != _NUM_MATRIX_VARIABLES:
+        raise ValueError("matrix_variables must contain exactly two variable names.")
+
+    if composite_range not in [(1, 5), (1, 25)]:
+        raise ValueError("composite_range must be either (1, 5) or (1, 25).")
+
+    # .notnull() is used instead of .notna() since these are xr.DataArray objects
+    composite_index = xr.where(
+        (
+            climate_data[matrix_variables[0]].notnull()  # noqa: PD004
+            & climate_data[matrix_variables[1]].notnull()  # noqa: PD004
+        ),
+        climate_data[matrix_variables[0]] * climate_data[matrix_variables[1]],
+        np.nan
+    )
+
+    if composite_range == (1, 5):
+        for class_value, threshold_range in _CCRA_RISK_BANDS.items():
+            composite_index = xr.where(
+                (
+                    (composite_index >= threshold_range[0])
+                    & (composite_index <= threshold_range[1])
+                ),
+                class_value,
+                composite_index
+            )
+
+    climate_data[output_name] = composite_index
+    return climate_data
 
 
 
@@ -858,6 +1020,7 @@ def _extreme_heat_index(
 ) -> gpd.GeoDataFrame:
     """Combine several datasets into extreme heat index by merging on their hazard grid."""
     LOG.info("Calculating extreme heat index...")
+    extreme_heat_index = gpd.GeoDataFrame(geometry=[], crs=BNG_CRS)
     for scenario in [
         Scenarios.CURRENT,
         f"{Scenarios.FUTURE}_2deg",
@@ -867,6 +1030,7 @@ def _extreme_heat_index(
         with xr.open_dataset(
             config.paths.chess_scape_model_input(variable, scenario)
         ) as tasmax:
+            # TODO (DJ): Retain all aggregations in final dataset, e.g. 99th percentile
             tasmax_data = tasmax[variable] - _KELVIN_TO_CELSIUS_OFFSET
             # Intensity is a period-wide percentile
             intensity = _calculate_climate_intensity(
@@ -889,21 +1053,31 @@ def _extreme_heat_index(
                     "extreme_day_frequency": frequency["extreme_day_frequency"],
                 }
             )
-            # TODO (DJ): Update thresholds later
-            thresholds = {
-                "intensity": {
-                    1: 30.0,
-                    2: 32.5,
-                    3: 35.0,
-                    4: 37.5,
-                    5: 40.0
+            tasmax_agg = _combine_climate_variables(
+                tasmax_agg,
+                variable_weights={
+                    "hot_day_frequency": 1,
+                    "extreme_day_frequency": 2,
                 },
-                "frequency": {
-                    1: 2,
-                    2: 4,
-                    3: 6,
-                    4: 8,
-                    5: 10
+                output_name="extreme_heat_frequency",
+            )
+            # TODO (DJ): Update thresholds later, lead to overly conservative classification
+            # Consider less arbitrary thresholds, use exceedance above an impact threshold?
+            # Consult DARe transport specific thresholds
+            thresholds = {
+                "extreme_heat_intensity": { # 99th percentile thresholds
+                    1: 0.0,
+                    2: 24.0,
+                    3: 26.0,
+                    4: 28.0,
+                    5: 30.0
+                },
+                "extreme_heat_frequency": {
+                    1: 0,
+                    2: 1,
+                    3: 2,
+                    4: 4,
+                    5: 8
                 }
             }
 
@@ -912,22 +1086,61 @@ def _extreme_heat_index(
                 thresholds=thresholds
             )
 
+            extreme_heat_index_ds = ccra_matrix_calculate(
+                tasmax_classified,
+                matrix_variables=[
+                    "extreme_heat_intensity_class",
+                    "extreme_heat_frequency_class"
+                ],
+                composite_range=(1, 5),
+                output_name="extreme_heat_likelihood"
+            )
 
-        # Calculate intensity as 99th percentile temperature, use thresholds to classify into
-        # 1-5 intensity score
+        extreme_heat_index_df = extreme_heat_index_ds.to_dataframe().reset_index()
 
-        # Calculate frequency of extreme temperatures, hot summer days (>30) and extreme summer
-        # days (>35). Combine HSD and ESD into frequency index, weighting ESD more heavily,
-        # then classify into 1-5 frequency score
+        extreme_heat_index_df = extreme_heat_index_df[
+            extreme_heat_index_df["extreme_heat_likelihood"].notna()
+        ].reset_index(drop=True)
 
-        # Combine into single extreme heat index, likelihood score. using matrix as in CCRA
-        # giving score 1-5
+        extreme_heat_index_df["geometry"] = [
+            cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
+            for x, y in zip(
+                extreme_heat_index_df["x"], extreme_heat_index_df["y"], strict=False
+            )
+        ]
+        extreme_heat_index_gdf = gpd.GeoDataFrame(
+            extreme_heat_index_df,
+            geometry="geometry",
+            crs="EPSG:27700"
+        )
 
-        LOG.info("Placeholder")
+        extreme_heat_index_gdf = extreme_heat_index_gdf.drop(
+            columns=["quantile", "x", "y"],
+            errors="ignore"
+        )
 
-    extreme_heat = pd.DataFrame()
+        extreme_heat_index_gdf.columns = [
+            f"{col}_{scenario}"
+            for col in extreme_heat_index_gdf.columns
+            if col != "geometry"
+        ] + ["geometry"]
 
-    return extreme_heat
+        if extreme_heat_index.empty:
+            extreme_heat_index = extreme_heat_index_gdf.copy()
+        else:
+            extreme_heat_index = extreme_heat_index.merge(
+                extreme_heat_index_gdf,
+                on=["geometry"],
+                how="inner",
+                validate="one_to_one"
+            )
+
+    extreme_heat_index.to_file(
+        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim output/extreme_heat_index.gpkg",
+        driver="GPKG"
+    )
+
+    return extreme_heat_index
 
 
 #### EXTREME COLD
