@@ -734,7 +734,10 @@ def plot_choropleth(
         column_base = column
         cmap = cmap_column.get_cmap()
 
-    _fig, ax = plt.subplots(1, 2, figsize=(16, 8))
+    _fig, ax = plt.subplots(1, len(definitions.Scenarios), figsize=(16, 8))
+    score_labels = list(range(feature_range[0], feature_range[1] + 1))
+    score_bins = [feature_range[0] - 0.5] + [s + 0.5 for s in score_labels]
+    discrete_cmap = plt.get_cmap(cmap, len(score_labels))
 
     for axis, scenario in zip(
         ax,
@@ -745,15 +748,24 @@ def plot_choropleth(
         ],
         strict=False
     ):
-        risk_data.plot(
-            column=f"{column_base}_{scenario}",
-            cmap=cmap,
+        scenario_col = f"{column_base}_{scenario}"
+        plot_data = risk_data[[scenario_col, definitions.GEOMETRY_COL]].copy()
+        plot_data["class"] = pd.cut(
+            plot_data[scenario_col],
+            bins=score_bins,
+            labels=score_labels,
+            include_lowest=True,
+        )
+        plot_data.plot(
+            column="class",
+            cmap=discrete_cmap,
+            categorical=True,
             linewidth=linewidth,
             ax=axis,
             edgecolor=edgecolor,
             legend=True,
-            vmin=feature_range[0],
-            vmax=feature_range[1],
+            legend_kwds={"title": "Score"},
+            missing_kwds={"color": "lightgrey", "label": "No data"},
             alpha=_PLOT_ALPHA_BASEMAP
             if basemap_source is not None
             else _PLOT_ALPHA_NO_BASEMAP,
@@ -1220,8 +1232,6 @@ def _extreme_heat_index(
         config.paths.extreme_heat_index_model_interim_output,
         driver="GPKG"
     )
-
-    # TODO (DJ): New validate and audit index functions?
 
     # TODO (DJ): Iterative spatial infilling? Grids don't cover all coastline, may need to
     # pad out missing grid cells along the coastline to ensure complete coverage

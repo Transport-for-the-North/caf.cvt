@@ -613,7 +613,9 @@ def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFra
         geosure_data_clean = geosure_data.rename(
             columns={"CLASS": f"{geohazard}_{definitions.Scenarios.CURRENT}"}
         )
-        geosure_data_clean[f"{geohazard}_{definitions.Scenarios.FUTURE_2DEG}"] = geosure_data_clean[
+        geosure_data_clean[
+            f"{geohazard}_{definitions.Scenarios.FUTURE_2DEG}"
+        ] = geosure_data_clean[
             f"{geohazard}_{definitions.Scenarios.CURRENT}"
         ]
         geosure_layers[geohazard] = cleaning_funcs.clip_to_boundary(
