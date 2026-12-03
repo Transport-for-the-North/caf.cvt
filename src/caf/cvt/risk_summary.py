@@ -18,7 +18,7 @@ from caf.cvt.definitions import (
     ColourMaps,
     HexColourCodes,
     LikelihoodCategories,
-    MainHazardLikelihoodCols,
+    MainHazards,
     RiskColumn,
     Scenarios,
 )
@@ -142,7 +142,7 @@ def create_risk_summary(
     asset_risk_summary = asset_risk.copy()
     asset_risk_summary = asset_risk_summary.dropna(
         subset=[f"{col}_{Scenarios.CURRENT}" for col in risk_cols]
-        + [f"{col}_{Scenarios.FUTURE}" for col in risk_cols]
+        + [f"{col}_{Scenarios.FUTURE_2DEG}" for col in risk_cols]
     ).copy()
     if asset_risk_summary.empty:
         return
@@ -170,7 +170,7 @@ def create_risk_summary(
         columns=[
             "Hazard",
             f"Average {Scenarios.CURRENT.capitalize()} Risk",
-            f"Average {Scenarios.FUTURE.capitalize()} Risk",
+            f"Average {Scenarios.FUTURE_2DEG.capitalize()} Risk",
             "Change in Risk",
             "Percentage of Length with Increased Risk",
         ],
@@ -186,12 +186,12 @@ def create_risk_summary(
         for descriptive_col in descriptive_cols
     }
 
-    for main_hazard in MainHazardLikelihoodCols:
+    for main_hazard in MainHazards:
         if main_hazard not in asset_risk_summary.columns.str.replace(
             f"_{Scenarios.CURRENT}", ""
         ):
             continue
-        for sub_hazard in MainHazardLikelihoodCols.get_sub_hazards(main_hazard):
+        for sub_hazard in MainHazards.get_sub_hazards(main_hazard):
             risk_distribution, risk_averages = _fill_risk_summary_column(
                 config,
                 asset_risk=asset_risk_summary,
@@ -248,7 +248,7 @@ def _fill_risk_summary_column(
     config: model_config.Config,
     *,
     asset_risk: gpd.GeoDataFrame,
-    hazard: MainHazardLikelihoodCols | str,
+    hazard: RiskColumn,
     risk_distribution: pd.DataFrame,
     risk_averages: pd.DataFrame,
     total_length: float,
@@ -257,7 +257,7 @@ def _fill_risk_summary_column(
     length_weighted_avgs = {}
 
     for scenario in Scenarios:
-        risk_column = f"{hazard}_{scenario}"
+        risk_column = hazard.for_scenario(scenario)
         out_risk_column = f"{scenario.capitalize()} {hazard.replace('_', ' ').title()}"
         risk_distribution[out_risk_column] = 0.0
 
@@ -274,20 +274,20 @@ def _fill_risk_summary_column(
 
     increased_risk_length = asset_risk[
         (
-            asset_risk[f"{hazard}_{Scenarios.FUTURE}"]
-            > asset_risk[f"{hazard}_{Scenarios.CURRENT}"]
+            asset_risk[hazard.for_scenario(Scenarios.FUTURE_2DEG)]
+            > asset_risk[hazard.for_scenario(Scenarios.CURRENT)]
         )
     ][_LENGTH_M_COL].sum()
     pct_increased_risk = round((increased_risk_length / total_length) * 100)
 
     change_in_risk = round(
-        (length_weighted_avgs[Scenarios.FUTURE] - length_weighted_avgs[Scenarios.CURRENT]), 1
+        (length_weighted_avgs[Scenarios.FUTURE_2DEG] - length_weighted_avgs[Scenarios.CURRENT]), 1
     )
 
     risk_averages.loc[len(risk_averages)] = [
         hazard.replace("_", " ").title(),
         length_weighted_avgs[Scenarios.CURRENT],
-        length_weighted_avgs[Scenarios.FUTURE],
+        length_weighted_avgs[Scenarios.FUTURE_2DEG],
         change_in_risk,
         pct_increased_risk,
     ]
@@ -323,7 +323,7 @@ def _calculate_risk_distribution_percentages(
 
 def _fill_descriptive_risk_averages(
     asset_risk: gpd.GeoDataFrame,
-    hazard: MainHazardLikelihoodCols | str,
+    hazard: RiskColumn,
     descriptive_risk_averages: dict[str, pd.DataFrame],
     descriptive_cols: list[str],
 ) -> dict[str, pd.DataFrame]:
@@ -342,7 +342,7 @@ def _fill_descriptive_risk_averages(
                 _LENGTH_M_COL,
             ] = round(total_desc_length)
             for scenario in Scenarios:
-                risk_column = f"{hazard}_{scenario}"
+                risk_column = hazard.for_scenario(scenario)
                 out_risk_column = f"{scenario.capitalize()} {hazard.replace('_', ' ').title()}"
                 length_weighted_avg = round(
                     (
@@ -360,7 +360,7 @@ def _fill_descriptive_risk_averages(
             f"Change in {hazard.replace('_', ' ').title()}"
         ] = (
             descriptive_risk_averages[descriptive_col][
-                f"{Scenarios.FUTURE.capitalize()} {hazard.replace('_', ' ').title()}"
+                f"{Scenarios.FUTURE_2DEG.capitalize()} {hazard.replace('_', ' ').title()}"
             ]
             - descriptive_risk_averages[descriptive_col][
                 f"{Scenarios.CURRENT.capitalize()} {hazard.replace('_', ' ').title()}"
@@ -384,10 +384,10 @@ def _hazard_distribution_plot(
 
     x = [
         f"{Scenarios.CURRENT.capitalize()} {hazard.replace('_', ' ').title()}",
-        f"{Scenarios.FUTURE.capitalize()} {hazard.replace('_', ' ').title()}",
+        f"{Scenarios.FUTURE_2DEG.capitalize()} {hazard.replace('_', ' ').title()}",
     ]
 
-    x_labels = [Scenarios.CURRENT.capitalize(), Scenarios.FUTURE.capitalize()]
+    x_labels = [Scenarios.CURRENT.capitalize(), Scenarios.FUTURE_2DEG.capitalize()]
 
     risk_category_order = [
         LikelihoodCategories.VERY_LOW,
@@ -443,7 +443,7 @@ def _risk_averages_plot(risk_averages: pd.DataFrame, out_path: pathlib.Path) -> 
     fig, ax = plt.subplots(figsize=(10, 6))
 
     current = risk_averages[f"Average {Scenarios.CURRENT.capitalize()} Risk"].to_numpy()
-    future = risk_averages[f"Average {Scenarios.FUTURE.capitalize()} Risk"].to_numpy()
+    future = risk_averages[f"Average {Scenarios.FUTURE_2DEG.capitalize()} Risk"].to_numpy()
     hazards = [hazard.replace(" Risk", "") for hazard in risk_averages["Hazard"].to_list()]
     x = np.arange(len(hazards))
 
@@ -459,7 +459,7 @@ def _risk_averages_plot(risk_averages: pd.DataFrame, out_path: pathlib.Path) -> 
         future,
         width=_RISK_AVERAGES_BAR_WIDTH,
         color=ColourMaps.DARK_ORANGE,
-        label=Scenarios.FUTURE.capitalize(),
+        label=Scenarios.FUTURE_2DEG.capitalize(),
     )
     ax.set_xticks(x)
     ax.set_xticklabels(hazards)
@@ -565,7 +565,7 @@ def _add_risk_distribution_images(
         dict.fromkeys(
             [
                 col.replace(f"{Scenarios.CURRENT.capitalize()} ", "").replace(
-                    f"{Scenarios.FUTURE.capitalize()} ", ""
+                    f"{Scenarios.FUTURE_2DEG.capitalize()} ", ""
                 )
                 for col in risk_distribution.columns
                 if " Risk" in col
@@ -910,3 +910,7 @@ def _hazard_change_text_colour(value: float) -> str:
         return HexColourCodes.GREEN
 
     return HexColourCodes.YELLOW
+
+
+
+

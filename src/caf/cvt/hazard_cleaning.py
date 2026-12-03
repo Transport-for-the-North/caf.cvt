@@ -29,22 +29,6 @@ LOG = logging.getLogger(__name__)
 
 _SUCCESS_STATUS_CODE = 200
 
-# TODO (DJ): Update scenario definitions when new scenarios are fully integrated
-_CHESS_SCAPE_SCENARIOS = {
-    definitions.Scenarios.CURRENT: {
-        "rcp": "rcp85",
-        "period": range(2001, 2021),
-    },
-    f"{definitions.Scenarios.FUTURE}_2deg": {
-        "rcp": "rcp60",
-        "period": range(2061, 2081),
-    },
-    f"{definitions.Scenarios.FUTURE}_4deg": {
-        "rcp": "rcp85",
-        "period": range(2061, 2081),
-    }
-}
-
 _MISSING_YEAR_MONTH = (2080, 12)
 
 _MINIMUM_GRID_SIZE = 2
@@ -184,8 +168,8 @@ def _get_chess_scape_url(
     """Return the specific URL for a climate dataset."""
     return (
         f"dap2://dap.ceda.ac.uk/thredds/dodsC/badc/deposited2021/chess-scape/data/"
-        f"{rcp}{'_bias-corrected' if bias_corrected else ''}/{realisation}/{timescale}"
-        f"/{variable}/chess-scape_{rcp}{'_bias-corrected' if bias_corrected else ''}_"
+        f"rcp{rcp}{'_bias-corrected' if bias_corrected else ''}/{realisation}/{timescale}"
+        f"/{variable}/chess-scape_rcp{rcp}{'_bias-corrected' if bias_corrected else ''}_"
         f"{realisation}_{variable}_uk_{resolution}_{timescale}_{year}{month:02d}01-{year}{month:02d}30.nc"
     )
 
@@ -223,7 +207,7 @@ def _read_clean_chess_scape_file(
                     .drop_vars(["lat", "lon"], errors="ignore")
                 )
                 # Ruff prefers notna() to notnull(), but notna() unavailable for xr.DataArray
-                valid_cells = cleaned.notnull().any(dim="time")  # noqa: PD004
+                valid_cells = cleaned.notnull().any(dim=definitions.ClimateDimensions.TIME)  # noqa: PD004
                 cleaned = cleaned.where(valid_cells, drop=True)
                 return cleaned.load(), boundary_mask
         except Exception as e:
@@ -250,8 +234,8 @@ def _build_chess_scape_boundary_mask(
     boundary_bng = boundary.to_crs(definitions.BNG_CRS)
     geometry = boundary_bng.geometry.union_all()
 
-    x_values = climate_data["x"].to_numpy()
-    y_values = climate_data["y"].to_numpy()
+    x_values = climate_data[definitions.ClimateDimensions.X].to_numpy()
+    y_values = climate_data[definitions.ClimateDimensions.Y].to_numpy()
 
     if x_values.size < _MINIMUM_GRID_SIZE or y_values.size < _MINIMUM_GRID_SIZE:
         raise ValueError("CHESS-SCAPE data must contain at least two x and y values.")
@@ -281,8 +265,11 @@ def _build_chess_scape_boundary_mask(
 
     return xr.DataArray(
         mask,
-        coords={"y": climate_data["y"], "x": climate_data["x"]},
-        dims=("y", "x"),
+        coords={
+            definitions.ClimateDimensions.Y: climate_data[definitions.ClimateDimensions.Y],
+            definitions.ClimateDimensions.X: climate_data[definitions.ClimateDimensions.X]
+        },
+        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X),
     )
 
 
@@ -297,21 +284,17 @@ def _process_variable_for_scenario(
     session: requests.Session,
 ) -> tuple[xr.DataArray, xr.DataArray]:
     """Read and clean CHESS-SCAPE climate data for variable in entire scenario period."""
-    if scenario not in _CHESS_SCAPE_SCENARIOS:
-        valid = ", ".join(_CHESS_SCAPE_SCENARIOS)
-        raise ValueError(f"Unknown CHESS-SCAPE scenario '{scenario}'. Valid values: {valid}.")
-
-    params = _CHESS_SCAPE_SCENARIOS[scenario]
+    params = definitions.Scenarios.get_chess_scape_params()[scenario]
     LOG.info(
-        "Reading CHESS-SCAPE data for %s variable, %s scenario (%s %s-%s)",
+        "Reading CHESS-SCAPE data for %s variable, %s scenario (RCP%s %s-%s)",
         variable,
         scenario,
         params["rcp"],
-        params["period"][0],
-        params["period"][-1]
+        params["start_year"],
+        params["end_year"]
     )
     monthly_data = []
-    for year in params["period"]:
+    for year in range(params["start_year"], params["end_year"] + 1):
         LOG.info("Processing %s %s data.", variable, year)
         for month in range(1, 13):
             if (year, month) == _MISSING_YEAR_MONTH:
@@ -335,7 +318,10 @@ def _process_variable_for_scenario(
             monthly_data.append(month_data)
     if not monthly_data:
         raise ValueError(f"No CHESS-SCAPE time slices found for scenario '{scenario}'.")
-    return xr.concat(monthly_data, dim="time").sortby("time"), boundary_mask
+    return xr.concat(
+        monthly_data,
+        dim=definitions.ClimateDimensions.TIME
+    ).sortby(definitions.ClimateDimensions.TIME), boundary_mask
 
 
 def _clean_chess_scape(
@@ -349,7 +335,7 @@ def _clean_chess_scape(
 
     for variable in config.parameters.chess_scape.variables:
         LOG.info("Cleaning CHESS-SCAPE %s data.", variable)
-        for scenario in _CHESS_SCAPE_SCENARIOS:
+        for scenario in definitions.Scenarios:
             session = requests.Session() # Create a new session for each scenario
             session.headers.update({"Authorization": f"Bearer {token}"})
             variable_scenario, boundary_mask = _process_variable_for_scenario(
@@ -407,7 +393,7 @@ def _clean_rofrs_rofsw(config: model_config.Config, boundary: gpd.GeoDataFrame) 
                     config.paths.flooding_type_scenario_model_input(flooding_type, scenario)
                 ),
                 rename_risk_col=f"{flooding_type}_flooding_likelihood_{scenario}",
-                climate_change=(scenario == definitions.Scenarios.FUTURE),
+                climate_change=(scenario == definitions.Scenarios.FUTURE_2DEG),
                 bng_codes=bng_codes,
                 all_empty=all_empty,
             )
@@ -575,37 +561,37 @@ def _clean_ground_stability(config: model_config.Config, boundary: gpd.GeoDataFr
 def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame) -> bool:
     """Clean premium GeoSure data then write to file."""
     geosure_layers = {
-        definitions.GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.collapsible_deposits,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COMPRESSIBLE_GROUND: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.compressible_ground,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.LANDSLIDES: gpd.read_file(
+        definitions.GroundStabilitySubHazards.LANDSLIDES: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.landslides,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.RUNNING_SAND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.RUNNING_SAND: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.running_sands,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SHRINK_SWELL: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SHRINK_SWELL: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.shrink_swell,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SOLUBLE_ROCKS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SOLUBLE_ROCKS: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.soluble_rocks,
             mask=boundary,
@@ -627,7 +613,7 @@ def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFra
         geosure_data_clean = geosure_data.rename(
             columns={"CLASS": f"{geohazard}_{definitions.Scenarios.CURRENT}"}
         )
-        geosure_data_clean[f"{geohazard}_{definitions.Scenarios.FUTURE}"] = geosure_data_clean[
+        geosure_data_clean[f"{geohazard}_{definitions.Scenarios.FUTURE_2DEG}"] = geosure_data_clean[
             f"{geohazard}_{definitions.Scenarios.CURRENT}"
         ]
         geosure_layers[geohazard] = cleaning_funcs.clip_to_boundary(
@@ -666,7 +652,7 @@ def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFra
 def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame) -> bool:
     """Clean GeoSureHexGrids data, merge by nearest centroids, then write to file."""
     geosure_layers = {
-        definitions.GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -674,7 +660,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COMPRESSIBLE_GROUND: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -682,7 +668,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.LANDSLIDES: gpd.read_file(
+        definitions.GroundStabilitySubHazards.LANDSLIDES: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -690,7 +676,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.RUNNING_SAND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.RUNNING_SAND: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -698,7 +684,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SHRINK_SWELL: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SHRINK_SWELL: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -706,7 +692,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SOLUBLE_ROCKS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SOLUBLE_ROCKS: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -760,7 +746,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
 
     geosure_likelihood_cols = [col for col in geosure.columns if "_likelihood" in col]
     for col in geosure_likelihood_cols:  # Duplicate likelihood cols for future scenario
-        geosure[f"{col}_{definitions.Scenarios.FUTURE}"] = geosure[col]
+        geosure[f"{col}_{definitions.Scenarios.FUTURE_2DEG}"] = geosure[col]
         geosure = geosure.rename(columns={col: f"{col}_{definitions.Scenarios.CURRENT}"})
     geosure_likelihood_cols = [col for col in geosure.columns if "_likelihood" in col]
     geosure = geosure[[*geosure_likelihood_cols, definitions.GEOMETRY_COL]]
@@ -826,3 +812,7 @@ def _clean_national_coastal_erosion_risk_mapping(
         )
 
     return all_empty
+
+
+
+

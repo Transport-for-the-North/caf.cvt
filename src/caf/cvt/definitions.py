@@ -31,45 +31,75 @@ class RiskColumn(enum.StrEnum):
         raise NotImplementedError("Subclasses must implement the get_cmap method.")
 
     @property
-    def base_name(self) -> str:
-        """Return the base name of the plotting column."""
-        return (
-            self.removesuffix("_risk").removesuffix("_likelihood").removesuffix("_consequence")
-        )
+    def intensity(self) -> str:
+        """Return the column name with the intensity suffix added."""
+        return f"{self}_intensity"
+
+    @property
+    def frequency(self) -> str:
+        """Return the column name with the frequency suffix added."""
+        return f"{self}_frequency"
+
+    @property
+    def likelihood(self) -> str:
+        """Return the column name with the likelihood suffix added."""
+        return f"{self}_likelihood"
+
+    @property
+    def consequence(self) -> str:
+        """Return the column name with the consequence suffix added."""
+        return f"{self}_consequence"
+
+    @property
+    def risk(self) -> str:
+        """Return the column name with the risk suffix added."""
+        return f"{self}_risk"
+
+    def for_scenario(self, scenario: Scenarios) -> str:
+        """Return the column name for a specific scenario."""
+        return f"{self}_{scenario}"
 
 
-class ExtremeWeatherLikelihoodCols(RiskColumn):
+class ClimateDimensions(enum.StrEnum):
+    """Definitions for climate data dimensions."""
+
+    TIME = "time"
+    Y = "y"
+    X = "x"
+
+
+class ClimateExposureTypes(enum.StrEnum):
+    """Definitions for climate exposure types."""
+
+    INTENSITY = "intensity"
+    FREQUENCY = "frequency"
+
+
+class ExtremeWeatherSubHazards(RiskColumn):
     """Column definitions for extreme weather subhazard layers."""
 
-    EXTREME_HEAT = "extreme_heat_likelihood"
-    EXTREME_COLD = "extreme_cold_likelihood"
-    DROUGHT = "drought_likelihood"
-    STORM = "storm_likelihood"
+    EXTREME_HEAT = "extreme_heat"
+    EXTREME_COLD = "extreme_cold"
+    DROUGHT = "drought"
+    STORM = "storm"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a given extreme weather subhazard column."""
         cmap_mapping = {
-            ExtremeWeatherLikelihoodCols.EXTREME_HEAT: ColourMaps.REDS,
-            ExtremeWeatherLikelihoodCols.EXTREME_COLD: ColourMaps.BLUES,
-            ExtremeWeatherLikelihoodCols.DROUGHT: ColourMaps.ORANGES,
-            ExtremeWeatherLikelihoodCols.STORM: ColourMaps.BLUES,
+            ExtremeWeatherSubHazards.EXTREME_HEAT: ColourMaps.REDS,
+            ExtremeWeatherSubHazards.EXTREME_COLD: ColourMaps.BLUES,
+            ExtremeWeatherSubHazards.DROUGHT: ColourMaps.ORANGES,
+            ExtremeWeatherSubHazards.STORM: ColourMaps.BLUES,
         }
         return cmap_mapping[self]
 
 
-class FloodingTypes(enum.StrEnum):
-    """Enumeration for different types of flooding."""
-
-    RIVERS_SEA = "rivers_sea"
-    SURFACE_WATER = "surface_water"
-    GROUNDWATER = "groundwater"
-
-
-class FloodingLikelihoodCols(RiskColumn):
+class FloodingSubHazards(RiskColumn):
     """Column definitions for flooding subhazard layers."""
 
-    RIVERS_SEA = "rivers_sea_flooding_likelihood"
-    SURFACE_WATER = "surface_water_flooding_likelihood"
+    RIVERS_SEA = "rivers_sea_flooding"
+    SURFACE_WATER = "surface_water_flooding"
+    GROUNDWATER = "groundwater_flooding"
     # TODO (DJ): #41 Add groundwater flooding column
 
     def get_cmap(self) -> ColourMaps:
@@ -89,46 +119,46 @@ class FloodingLikelihoodCols(RiskColumn):
         }
 
 
-class GroundStabilityLikelihoodCols(RiskColumn):
+class GroundStabilitySubHazards(RiskColumn):
     """Column definitions for ground stability subhazard layers."""
 
-    COLLAPSIBLE_DEPOSITS = "collapsible_deposits_likelihood"
-    COMPRESSIBLE_GROUND = "compressible_ground_likelihood"
-    LANDSLIDES = "landslides_likelihood"
-    RUNNING_SAND = "running_sand_likelihood"
-    SHRINK_SWELL = "shrink_swell_likelihood"
-    SOLUBLE_ROCKS = "soluble_rocks_likelihood"
+    COLLAPSIBLE_DEPOSITS = "collapsible_deposits"
+    COMPRESSIBLE_GROUND = "compressible_ground"
+    LANDSLIDES = "landslides"
+    RUNNING_SAND = "running_sand"
+    SHRINK_SWELL = "shrink_swell"
+    SOLUBLE_ROCKS = "soluble_rocks"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a given ground stability subhazard column."""
         return ColourMaps.ORANGES
 
 
-class MainHazardLikelihoodCols(RiskColumn):
+class MainHazards(RiskColumn):
     """Column definitions for main hazard layers."""
 
-    EXTREME_WEATHER = "extreme_weather_likelihood"
-    FLOODING = "flooding_likelihood"
-    GROUND_STABILITY = "ground_stability_likelihood"
-    COASTAL_EROSION = "coastal_erosion_likelihood"
+    EXTREME_WEATHER = "extreme_weather"
+    FLOODING = "flooding"
+    GROUND_STABILITY = "ground_stability"
+    COASTAL_EROSION = "coastal_erosion"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a given hazard column."""
         cmap_mapping = {
-            MainHazardLikelihoodCols.EXTREME_WEATHER: ColourMaps.REDS,
-            MainHazardLikelihoodCols.FLOODING: ColourMaps.BLUES,
-            MainHazardLikelihoodCols.GROUND_STABILITY: ColourMaps.ORANGES,
-            MainHazardLikelihoodCols.COASTAL_EROSION: ColourMaps.PURPLES,
+            MainHazards.EXTREME_WEATHER: ColourMaps.REDS,
+            MainHazards.FLOODING: ColourMaps.BLUES,
+            MainHazards.GROUND_STABILITY: ColourMaps.ORANGES,
+            MainHazards.COASTAL_EROSION: ColourMaps.PURPLES,
         }
         return cmap_mapping[self]
 
     def get_sub_hazards(self) -> list[RiskColumn]:
         """Return a list of sub-hazard columns for the main hazard."""
-        sub_hazard_mapping: dict[MainHazardLikelihoodCols, list[RiskColumn]] = {
-            MainHazardLikelihoodCols.EXTREME_WEATHER: list(ExtremeWeatherLikelihoodCols),
-            MainHazardLikelihoodCols.FLOODING: list(FloodingLikelihoodCols),
-            MainHazardLikelihoodCols.GROUND_STABILITY: list(GroundStabilityLikelihoodCols),
-            MainHazardLikelihoodCols.COASTAL_EROSION: [],
+        sub_hazard_mapping: dict[MainHazards, list[RiskColumn]] = {
+            MainHazards.EXTREME_WEATHER: list(ExtremeWeatherSubHazards),
+            MainHazards.FLOODING: list(FloodingSubHazards),
+            MainHazards.GROUND_STABILITY: list(GroundStabilitySubHazards),
+            MainHazards.COASTAL_EROSION: [],
         }
         return sub_hazard_mapping[self]
 
@@ -147,34 +177,33 @@ class FloodingBands(enum.Enum):
     def get_band_map(cls) -> dict[RiskColumn, tuple[int, int]]:
         """Return mapping of flooding likelihood cols to their corresponding flooding bands."""
         return {
-            FloodingLikelihoodCols.RIVERS_SEA: (
+            FloodingSubHazards.RIVERS_SEA: (
                 FloodingBands.RIVERS_CURRENT.value,
                 FloodingBands.RIVERS_FUTURE.value,
             ),
-            FloodingLikelihoodCols.SURFACE_WATER: (
+            FloodingSubHazards.SURFACE_WATER: (
                 FloodingBands.SURFACE_CURRENT.value,
                 FloodingBands.SURFACE_FUTURE.value,
             ),
-            MainHazardLikelihoodCols.FLOODING: (
+            MainHazards.FLOODING: (
                 FloodingBands.FLOODING_CURRENT.value,
                 FloodingBands.FLOODING_FUTURE.value,
             ),
         }
 
 
-class ExtremeHeatCols(RiskColumn):
+class ExtremeHeatSubHazards(RiskColumn):
     """Column definitions for extreme heat subhazard layers."""
 
-    MAX_TEMP_SUMMER = "max_temp_summer"
-    HOT_SUMMER_DAYS = "hot_summer_days"
-    EXTREME_SUMMER_DAYS = "extreme_summer_days"
+    HOT_DAY = "hot_day"
+    EXTREME_DAY = "extreme_day"
 
     def get_cmap(self) -> ColourMaps:
         """Return extreme heat colourmap."""
         return ColourMaps.REDS
 
 
-class ExtremeColdCols(RiskColumn):
+class ExtremeColdSubHazards(RiskColumn):
     """Column definitions for extreme cold subhazard layers."""
 
     MIN_TEMP_WINTER = "min_temp_winter"
@@ -186,7 +215,7 @@ class ExtremeColdCols(RiskColumn):
         return ColourMaps.BLUES
 
 
-class DroughtCols(RiskColumn):
+class DroughtSubHazards(RiskColumn):
     """Column definitions for drought subhazard layers."""
 
     DROUGHT_SEVERITY_INDEX = "drought_severity_index"
@@ -197,7 +226,7 @@ class DroughtCols(RiskColumn):
         return ColourMaps.ORANGES
 
 
-class StormCols(RiskColumn):
+class StormSubHazards(RiskColumn):
     """Column definitions for storm subhazard layers."""
 
     RAIN_DAYS = "10mm_rain_days"
@@ -221,17 +250,40 @@ class ConsequenceCols(RiskColumn):
         return ColourMaps.VIRIDIS
 
 
+# TODO (DJ): Move scenarios into config so users can toggle on and off
 class Scenarios(enum.StrEnum):
     """Column definitions for scenarios."""
 
     CURRENT = "current"
-    FUTURE = "future"
+    FUTURE_2DEG = "future_2deg"
+    FUTURE_4DEG = "future_4deg"
 
     @classmethod
     def scenario_or_column(cls) -> str:
         """Return the name of the scenario column."""
-        return f"{cls.CURRENT}_or_{cls.FUTURE}"
+        # TODO (DJ): Fix this to handle multiple future scenarios
+        return f"{cls.CURRENT}_or_{cls.FUTURE_2DEG}"
 
+    @classmethod
+    def get_chess_scape_params(cls) -> dict[Scenarios, dict[str, int]]:
+        """Return the CHESS-SCAPE parameters for the scenario."""
+        return {
+            cls.CURRENT: {
+                "rcp": 85,
+                "start_year": 2001,
+                "end_year": 2020,
+            },
+            cls.FUTURE_2DEG: {
+                "rcp": 60,
+                "start_year": 2061,
+                "end_year": 2080,
+            },
+            cls.FUTURE_4DEG: {
+                "rcp": 85,
+                "start_year": 2061,
+                "end_year": 2080,
+            }
+        }
 
 class RiskCols(RiskColumn):
     """Column definitions for risk layers."""
@@ -627,3 +679,6 @@ class CellStyle:
     text_colour: str
     bold: bool
     border: openpyxl.styles.Border | None
+
+
+

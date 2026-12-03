@@ -17,11 +17,11 @@ from caf.cvt.definitions import (
     RASTER_UNAVAILABLE,
     AssetTypes,
     ConsequenceCols,
-    ExtremeWeatherLikelihoodCols,
+    ExtremeWeatherSubHazards,
     FloodingBands,
-    FloodingLikelihoodCols,
-    GroundStabilityLikelihoodCols,
-    MainHazardLikelihoodCols,
+    FloodingSubHazards,
+    GroundStabilitySubHazards,
+    MainHazards,
     NationalCycleNetworkCols,
     OSRailCols,
     OSRailStructure,
@@ -79,7 +79,7 @@ def _infrastructure_flooding_likelihood_raster(
     for col, (current_band, future_band) in FloodingBands.get_band_map().items():
         for scenario, band in {
             Scenarios.CURRENT: current_band,
-            Scenarios.FUTURE: future_band,
+            Scenarios.FUTURE_2DEG: future_band,
         }.items():
             stats = zonal_stats(
                 infrastructure_buffered,
@@ -99,7 +99,7 @@ def _infrastructure_flooding_likelihood_raster(
 
 def _intersect_infrastructure_hazard_likelihood(
     infrastructure_data: gpd.GeoDataFrame,
-    hazards_dict: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazards_dict: dict[MainHazards, gpd.GeoDataFrame],
     config: model_config.Config,
 ) -> gpd.GeoDataFrame:
     """Intersect infrastructure with hazard likelihood layers.
@@ -113,7 +113,7 @@ def _intersect_infrastructure_hazard_likelihood(
     for hazard_name, hazard_data in hazards_dict.items():
         LOG.debug("Intersecting infrastructure with hazard: %s", hazard_name)
         if (
-            hazard_name == MainHazardLikelihoodCols.FLOODING
+            hazard_name == MainHazards.FLOODING
             and config.switches.flooding_index_raster
         ):
             infrastructure_with_likelihood = _infrastructure_flooding_likelihood_raster(
@@ -172,7 +172,7 @@ def _reshape_for_scenarios(
     risk_cols = [
         col
         for col in risk_data.columns
-        if col.endswith((f"_{Scenarios.CURRENT}", f"_{Scenarios.FUTURE}"))
+        if col.endswith((f"_{Scenarios.CURRENT}", f"_{Scenarios.FUTURE_2DEG}"))
     ]
     descriptive_cols = [
         col
@@ -299,10 +299,10 @@ def _get_risk_weights(hazards: list[str]) -> dict[str, float]:
 def _get_main_hazard_modifiers(
     vulnerabilities: dict[RiskColumn, float],
     config: model_config.Config,
-) -> dict[MainHazardLikelihoodCols, float]:
+) -> dict[MainHazards, float]:
     """Get main hazard modifiers from sub-hazard modifiers."""
     modifiers = {}
-    for main_hazard in MainHazardLikelihoodCols:
+    for main_hazard in MainHazards:
         weights = config.weights.main_hazard_weights(main_hazard)
         relevant_weights = {
             hazard: weight for hazard, weight in weights.items() if hazard in vulnerabilities
@@ -373,13 +373,13 @@ def _apply_asset_vulnerability(
 def _apply_asset_hazard_weighting(
     asset_risk: gpd.GeoDataFrame,
     asset_type: AssetTypes,
-    hazards: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazards: dict[MainHazards, gpd.GeoDataFrame],
     config: model_config.Config,
 ) -> gpd.GeoDataFrame:
     """Recalculate main hazard likelihood scores based on sub likelihood scores and weights."""
     for main_hazard in hazards:
         weights = config.weights.asset_hazard_weights(asset_type, main_hazard)
-        if main_hazard == MainHazardLikelihoodCols.COASTAL_EROSION:
+        if main_hazard == MainHazards.COASTAL_EROSION:
             # Special case since sub hazards not included for coastal erosion
             continue
         asset_risk = functional_rules.calculate_composite_score(
@@ -412,19 +412,19 @@ def layering(config: model_config.Config) -> None:
 
     if config.switches.extreme_weather:
         risk_cols.extend(
-            [MainHazardLikelihoodCols.EXTREME_WEATHER, *ExtremeWeatherLikelihoodCols]
+            [MainHazards.EXTREME_WEATHER, *ExtremeWeatherSubHazards]
         )
 
     if config.switches.flooding:
-        risk_cols.extend([MainHazardLikelihoodCols.FLOODING, *FloodingLikelihoodCols])
+        risk_cols.extend([MainHazards.FLOODING, *FloodingSubHazards])
 
     if config.switches.ground_stability:
         risk_cols.extend(
-            [MainHazardLikelihoodCols.GROUND_STABILITY, *GroundStabilityLikelihoodCols]
+            [MainHazards.GROUND_STABILITY, *GroundStabilitySubHazards]
         )
 
     if config.switches.coastal_erosion:
-        risk_cols.extend([MainHazardLikelihoodCols.COASTAL_EROSION])
+        risk_cols.extend([MainHazards.COASTAL_EROSION])
 
     _infrastructure_layering(config, hazard_layers, risk_cols)
 
@@ -434,31 +434,31 @@ def layering(config: model_config.Config) -> None:
 
 def _read_hazard_layers(
     config: model_config.Config,
-) -> dict[MainHazardLikelihoodCols, gpd.GeoDataFrame]:
+) -> dict[MainHazards, gpd.GeoDataFrame]:
     """Read and clean hazard layers, and return them in a dictionary."""
     hazard_layers = {}
     if config.switches.extreme_weather:
         LOG.info("Reading extreme weather layer.")
-        hazard_layers[MainHazardLikelihoodCols.EXTREME_WEATHER] = gpd.read_file(
+        hazard_layers[MainHazards.EXTREME_WEATHER] = gpd.read_file(
             config.paths.extreme_weather_risk_model_interim_output
         )
     if config.switches.flooding:
         LOG.info("Reading flooding layer.")
         if config.switches.flooding_index_raster:
             # Only path is needed if using the raster flooding index
-            hazard_layers[MainHazardLikelihoodCols.FLOODING] = gpd.GeoDataFrame()
+            hazard_layers[MainHazards.FLOODING] = gpd.GeoDataFrame()
         else:
-            hazard_layers[MainHazardLikelihoodCols.FLOODING] = gpd.read_file(
+            hazard_layers[MainHazards.FLOODING] = gpd.read_file(
                 config.paths.flooding_risk_vector_model_interim_output
             )
     if config.switches.ground_stability:
         LOG.info("Reading ground stability layer.")
-        hazard_layers[MainHazardLikelihoodCols.GROUND_STABILITY] = gpd.read_file(
+        hazard_layers[MainHazards.GROUND_STABILITY] = gpd.read_file(
             config.paths.ground_stability_risk_model_interim_output
         )
     if config.switches.coastal_erosion:
         LOG.info("Reading coastal erosion layer.")
-        hazard_layers[MainHazardLikelihoodCols.COASTAL_EROSION] = gpd.read_file(
+        hazard_layers[MainHazards.COASTAL_EROSION] = gpd.read_file(
             config.paths.coastal_erosion_risk_model_interim_output
         )
     return hazard_layers
@@ -469,7 +469,7 @@ def _read_hazard_layers(
 
 def _infrastructure_layering(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer roads, rail, and other infrastructure with hazards."""
@@ -484,7 +484,7 @@ def _infrastructure_layering(
 
 def _get_road_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer OS Open Roads, NoHAM, and Transport Model roads with hazards to assign risk."""
@@ -507,7 +507,7 @@ def _get_road_risk(
 
 def _os_open_road_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Intersect OS Road infrastructure with hazards, clean output, and write to file."""
@@ -582,7 +582,7 @@ def _os_open_road_risk(
 
 def _noham_road_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get NoHAM road risk and write to file.
@@ -665,7 +665,7 @@ def _normalise_uc_demand(
 ) -> pd.DataFrame:
     """Normalise NoHAM demand for each user class individually."""
     pairs = [
-        (f"{uc}_total_{Scenarios.CURRENT}", f"{uc}_total_{Scenarios.FUTURE}")
+        (f"{uc}_total_{Scenarios.CURRENT}", f"{uc}_total_{Scenarios.FUTURE_2DEG}")
         for uc in user_classes
     ]
 
@@ -674,7 +674,7 @@ def _normalise_uc_demand(
     rename_map = {
         col: col.replace("total", "demand")
         for uc in user_classes
-        for col in [f"{uc}_total_{Scenarios.CURRENT}", f"{uc}_total_{Scenarios.FUTURE}"]
+        for col in [f"{uc}_total_{Scenarios.CURRENT}", f"{uc}_total_{Scenarios.FUTURE_2DEG}"]
     }
     return noham.rename(columns=rename_map)
 
@@ -683,12 +683,12 @@ def _normalise_total_demand(
     noham: pd.DataFrame, feature_range: tuple[int, int]
 ) -> pd.DataFrame:
     """Normalise NoHAM demand across all user classes combined."""
-    pairs = [(f"all_vehs_total_{Scenarios.CURRENT}", f"all_vehs_total_{Scenarios.FUTURE}")]
+    pairs = [(f"all_vehs_total_{Scenarios.CURRENT}", f"all_vehs_total_{Scenarios.FUTURE_2DEG}")]
     noham = functional_rules.min_max_scaling_pair(noham, pairs, feature_range)
     return noham.rename(
         columns={
             f"all_vehs_total_{Scenarios.CURRENT}": f"demand_{Scenarios.CURRENT}",
-            f"all_vehs_total_{Scenarios.FUTURE}": f"demand_{Scenarios.FUTURE}",
+            f"all_vehs_total_{Scenarios.FUTURE_2DEG}": f"demand_{Scenarios.FUTURE_2DEG}",
         }
     )
 
@@ -697,16 +697,16 @@ def _calculate_noham_risk(noham: pd.DataFrame, user_classes: list[str]) -> pd.Da
     """Calculate NoHAM risk score for each user class, and for all vehicles."""
     risk_cols = [
         col
-        for col in MainHazardLikelihoodCols
+        for col in MainHazards
         if f"{col}_{Scenarios.CURRENT}" in noham.columns
     ]
 
-    hazards = [col.base_name for col in risk_cols]
+    hazards = [str(col) for col in risk_cols]
     risk_weights = _get_risk_weights(hazards)
 
     for scenario in Scenarios:
         hazard_component = sum(
-            noham[f"{risk_col}_{scenario}"] * risk_weights[risk_col.base_name]
+            noham[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
             for risk_col in risk_cols
         )
         for uc in user_classes:
@@ -729,7 +729,7 @@ def _calculate_noham_risk(noham: pd.DataFrame, user_classes: list[str]) -> pd.Da
 
 def _model_road_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get transport model road risk and write to file.
@@ -809,9 +809,9 @@ def _model_road_risk_index(
     # First, normalise demand for each user class individually and for total demand
     model_road_risk = functional_rules.min_max_scaling_pair(
         data=model_road_risk,
-        pairs=[(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE}")]
+        pairs=[(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE_2DEG}")]
         + [
-            (f"{uc}_demand_{Scenarios.CURRENT}", f"{uc}_demand_{Scenarios.FUTURE}")
+            (f"{uc}_demand_{Scenarios.CURRENT}", f"{uc}_demand_{Scenarios.FUTURE_2DEG}")
             for uc in user_classes
         ],
         feature_range=feature_range,
@@ -827,16 +827,16 @@ def _calculate_model_road_risk(
     """Calculate transport model risk score for each user class, and for all vehicles."""
     risk_cols = [
         col
-        for col in MainHazardLikelihoodCols
+        for col in MainHazards
         if f"{col}_{Scenarios.CURRENT}" in model_road_risk.columns
     ]
 
-    hazards = [col.base_name for col in risk_cols]
+    hazards = [str(col) for col in risk_cols]
     risk_weights = _get_risk_weights(hazards)
 
     for scenario in Scenarios:
         hazard_component = sum(
-            model_road_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_col.base_name]
+            model_road_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
             for risk_col in risk_cols
         )
         for uc in user_classes:
@@ -863,7 +863,7 @@ def _calculate_model_road_risk(
 
 def _get_rail_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer passenger rail and freight rail network with hazard to assign risk."""
@@ -882,7 +882,7 @@ def _get_rail_risk(
 
 def _passenger_rail_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Intersect passenger rail network with hazard to assign risk, clean and write to file."""
@@ -955,7 +955,7 @@ def _passenger_rail_risk(
 
 def _freight_rail_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Calculate freight rail risk and write to file.
@@ -1042,7 +1042,7 @@ def _freight_risk_index(
     """Calculate risk using freight demand data and hazard likelihood."""
     freight_rail_network_risk = functional_rules.min_max_scaling_pair(
         freight_rail_network_risk,
-        [(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE}")],
+        [(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE_2DEG}")],
         feature_range,
     )
 
@@ -1055,11 +1055,11 @@ def _calculate_freight_risk(freight_data: pd.DataFrame) -> pd.DataFrame:
     """Calculate composite risk score for current and future years."""
     risk_cols = [
         col
-        for col in MainHazardLikelihoodCols
+        for col in MainHazards
         if f"{col}_{Scenarios.CURRENT}" in freight_data.columns
     ]
 
-    hazards = [col.base_name for col in risk_cols]
+    hazards = [str(col) for col in risk_cols]
     risk_weights = _get_risk_weights(hazards)
 
     for scenario in Scenarios:
@@ -1067,7 +1067,7 @@ def _calculate_freight_risk(freight_data: pd.DataFrame) -> pd.DataFrame:
             freight_data[f"demand_{scenario}"] * risk_weights["consequence"]
         )
         hazard_component = sum(
-            freight_data[f"{risk_col}_{scenario}"] * risk_weights[risk_col.base_name]
+            freight_data[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
             for risk_col in risk_cols
         )
 
@@ -1082,7 +1082,7 @@ def _calculate_freight_risk(freight_data: pd.DataFrame) -> pd.DataFrame:
 
 def _get_other_risk(  # noqa: C901
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer other infrastructure with hazards to assign risk."""
@@ -1137,7 +1137,7 @@ def _buffer_geometry(infrastructure: gpd.GeoDataFrame, buffer_size_m: int) -> gp
 
 def _train_stations_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get train station risk and write to file.
@@ -1191,7 +1191,7 @@ def _train_stations_risk(
 
 def _airports_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get airport risk and write to file.
@@ -1244,7 +1244,7 @@ def _airports_risk(
 
 def _bus_coach_stations_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get bus and coach station risk and write to file."""
@@ -1294,7 +1294,7 @@ def _bus_coach_stations_risk(
 
 def _bus_stops_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Intersect bus stops with hazard likelihood, clean output, and write to file."""
@@ -1344,7 +1344,7 @@ def _bus_stops_risk(
 
 def _tram_stations_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get tram station risk and write to file.
@@ -1398,7 +1398,7 @@ def _tram_stations_risk(
 
 def _rapid_transport_stations_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get rapid transport station risk and write to file.
@@ -1452,7 +1452,7 @@ def _rapid_transport_stations_risk(
 
 def _ferry_terminals_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get ferry terminal risk and write to file."""
@@ -1502,7 +1502,7 @@ def _ferry_terminals_risk(
 
 def _national_cycle_network_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get National Cycle Network (NCN) risk and write to file."""
@@ -1561,7 +1561,7 @@ def _national_cycle_network_risk(
 
 def _tram_network_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get tram network risk and write to file.
@@ -1632,7 +1632,7 @@ def _tram_network_risk(
 
 def _rapid_transport_network_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get rapid transport network risk and write to file.
@@ -1704,7 +1704,7 @@ def _rapid_transport_network_risk(
 
 def _get_bespoke_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get bespoke infrastructure risk and write to file."""
@@ -1722,7 +1722,7 @@ def _get_bespoke_risk(
 
 def _nexus_metro_links_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Calculate Nexus Metro bespoke infrastructure risk and write to file."""
@@ -1791,7 +1791,7 @@ def _metro_risk_index(
     # First, normalise demand
     metro_risk = functional_rules.min_max_scaling_pair(
         data=metro_risk,
-        pairs=[(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE}")],
+        pairs=[(f"demand_{Scenarios.CURRENT}", f"demand_{Scenarios.FUTURE_2DEG}")],
         feature_range=feature_range,
     )
 
@@ -1802,8 +1802,8 @@ def _metro_risk_index(
             f"demand_{Scenarios.CURRENT}": (
                 f"{ConsequenceCols.CONSEQUENCE}_{Scenarios.CURRENT}",
             ),
-            f"demand_{Scenarios.FUTURE}": (
-                f"{ConsequenceCols.CONSEQUENCE}_{Scenarios.FUTURE}",
+            f"demand_{Scenarios.FUTURE_2DEG}": (
+                f"{ConsequenceCols.CONSEQUENCE}_{Scenarios.FUTURE_2DEG}",
             ),
         }
     )
@@ -1813,16 +1813,16 @@ def _calculate_metro_risk(metro_risk: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """Calculate metro risk score for total demand."""
     risk_cols = [
         col
-        for col in MainHazardLikelihoodCols
+        for col in MainHazards
         if f"{col}_{Scenarios.CURRENT}" in metro_risk.columns
     ]
 
-    hazards = [col.base_name for col in risk_cols]
+    hazards = [str(col) for col in risk_cols]
     risk_weights = _get_risk_weights(hazards)
 
     for scenario in Scenarios:
         hazard_component = sum(
-            metro_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_col.base_name]
+            metro_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
             for risk_col in risk_cols
         )
 
@@ -1834,7 +1834,7 @@ def _calculate_metro_risk(metro_risk: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 def _nexus_metro_stations_risk(
     config: model_config.Config,
-    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    hazard_layers: dict[MainHazards, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Calculate Nexus Metro stations bespoke infrastructure risk and write to file."""
@@ -1881,3 +1881,8 @@ def _nexus_metro_stations_risk(
         config.paths.nexus_metro_stations_model_output / output_filename,
     )
     LOG.info("Finished calculating Nexus Metro stations bespoke infrastructure risk.")
+
+
+
+
+

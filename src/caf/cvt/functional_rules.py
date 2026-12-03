@@ -20,24 +20,7 @@ from pyogrio.errors import DataLayerError, DataSourceError
 from rasterio.features import rasterize
 from shapely.geometry import Polygon, box
 
-from caf.cvt import cleaning_funcs, model_config
-from caf.cvt.definitions import (
-    BNG_CRS,
-    FLOODING_TILE_SIZE_M,
-    GEOMETRY_COL,
-    RASTER_UNAVAILABLE,
-    DroughtCols,
-    ExtremeColdCols,
-    ExtremeWeatherLikelihoodCols,
-    FloodingBands,
-    FloodingLikelihoodCols,
-    FloodingTypes,
-    GroundStabilityLikelihoodCols,
-    MainHazardLikelihoodCols,
-    RiskColumn,
-    Scenarios,
-    StormCols,
-)
+from caf.cvt import cleaning_funcs, definitions, model_config
 
 plt.switch_backend("Agg")  # Use non-interactive backend for plotting
 
@@ -81,19 +64,19 @@ _CCRA_RISK_BANDS = {
 
 }
 
-_DROUGHT_NEAREST_JOIN_MAX_DISTANCE = 10000
-
-_STORM_NEAREST_JOIN_MAX_DISTANCE = 5000
-
 _EXTREME_WEATHER_NEAREST_JOIN_MAX_DISTANCE = 10000
 
 _GROUND_STABILITY_NEAREST_JOIN_MAX_DISTANCE = 1000
 
-_COASTAL_EROSION_YEAR_SCENARIO_MAP = {"2055": Scenarios.CURRENT, "2105": Scenarios.FUTURE}
+_COASTAL_EROSION_YEAR_SCENARIO_MAP = { # TODO (DJ): Update with new scenario definitions
+    "2055": definitions.Scenarios.CURRENT,
+    "2105": definitions.Scenarios.FUTURE_2DEG
+}
 
 _NUM_TILES_DONE = 0
 _FLOODING_PIXEL_SIZE_M = 2
 _FLOODING_TILE_SIZE_PIXELS = 2048
+
 _KELVIN_TO_CELSIUS_OFFSET = 273.15
 
 _PLOT_ALPHA_BASEMAP = 0.7
@@ -114,21 +97,30 @@ def _calculate_climate_intensity(
     if not 0 < quantile < 1:
         raise ValueError("quantile must be between 0 and 1.")
     if (
-        "time" not in climate_data.dims
-        or "y" not in climate_data.dims
-        or "x" not in climate_data.dims
+        definitions.ClimateDimensions.TIME not in climate_data.dims
+        or definitions.ClimateDimensions.Y not in climate_data.dims
+        or definitions.ClimateDimensions.X not in climate_data.dims
     ):
         raise ValueError("climate_data must include time, y, and x dimensions.")
 
     # .stack here is appropriate for xarray DataArray rather than .melt
-    stacked = climate_data.stack(spatial_cell=("y", "x"))  # noqa: PD013
+    stacked = climate_data.stack( # noqa: PD013
+        spatial_cell=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X)
+    )
     # .notnull here is appropriate for xarray DataArray rather than .notna
-    valid_stacked = stacked.where(stacked.notnull().any(dim="time"), drop=True)  # noqa: PD004
+    valid_stacked = stacked.where(
+        stacked.notnull().any(dim=definitions.ClimateDimensions.TIME), # noqa: PD004
+        drop=True
+    )
 
     if valid_stacked.sizes.get("spatial_cell", 0) == 0: # If no valid cells exist
         return xr.full_like(climate_data.isel(time=0, drop=True), np.nan, dtype=float)
 
-    intensity = valid_stacked.quantile(quantile, dim="time", skipna=True)
+    intensity = valid_stacked.quantile(
+        quantile,
+        dim=definitions.ClimateDimensions.TIME,
+        skipna=True
+    )
     # .unstack here is appropriate for xarray DataArray rather than .pivot_table
     intensity = intensity.unstack("spatial_cell")  # noqa: PD010
     return intensity.drop_vars("quantile", errors="ignore")
@@ -147,7 +139,7 @@ def _calculate_threshold_frequency(
         raise ValueError("comparison must be either 'above' or 'below'.")
     frequency_data = {}
     # notnull() used instead of notna() for xarray DataArray compatibility
-    valid_cells = climate_data.notnull().any(dim="time")  # noqa: PD004
+    valid_cells = climate_data.notnull().any(dim=definitions.ClimateDimensions.TIME)  # noqa: PD004
 
     for metric_name, threshold in thresholds.items():
         if comparison == "above":
@@ -155,10 +147,15 @@ def _calculate_threshold_frequency(
         else:
             threshold_events = climate_data < threshold
 
-        threshold_events = threshold_events.where(climate_data.notnull())  # noqa: PD004
+        threshold_events = threshold_events.where(
+            climate_data.notnull().any(dim=definitions.ClimateDimensions.TIME) # noqa: PD004
+        )
 
-        frequency = threshold_events.groupby("time.year").sum(dim="time", skipna=True).mean(
-            dim="year", skipna=True
+        frequency = (
+            threshold_events
+            .groupby(f"{definitions.ClimateDimensions.TIME}.year")
+            .sum(dim=definitions.ClimateDimensions.TIME, skipna=True)
+            .mean(dim="year", skipna=True)
         )
         frequency_data[metric_name] = frequency.where(valid_cells)
 
@@ -214,13 +211,17 @@ def _threshold_classify(
 
         if metric_name in climate_data.data_vars:
             target_vars = [metric_name]
-        elif metric_name == "intensity":
+        elif metric_name == definitions.ClimateExposureTypes.INTENSITY:
             target_vars = [
-                name for name in climate_data.data_vars if name.endswith("_intensity")
+                name
+                for name in climate_data.data_vars
+                if name.endswith(f"_{definitions.ClimateExposureTypes.INTENSITY}")
             ]
-        elif metric_name == "frequency":
+        elif metric_name == definitions.ClimateExposureTypes.FREQUENCY:
             target_vars = [
-                name for name in climate_data.data_vars if name.endswith("_frequency")
+                name
+                for name in climate_data.data_vars
+                if name.endswith(f"_{definitions.ClimateExposureTypes.FREQUENCY}")
             ]
         else:
             raise ValueError(f"Unknown metric key '{metric_name}' in thresholds mapping.")
@@ -241,7 +242,7 @@ def _threshold_classify(
             )
             for class_value, threshold in sorted_thresholds:
                 variable_class = xr.where(data >= threshold, class_value, variable_class)
-            classified[f"{variable_name}_class"] = variable_class
+            classified[variable_name] = variable_class
 
     return classified
 
@@ -556,7 +557,10 @@ def _create_grid(
         _make_grid_cell(xmin, ymin, i, j, cell_size) for i in range(cols) for j in range(rows)
     ]
     grid_ids = list(range(len(grid_cells)))
-    return gpd.GeoDataFrame({"grid_id": grid_ids, GEOMETRY_COL: grid_cells}, crs=BNG_CRS)
+    return gpd.GeoDataFrame({
+        "grid_id": grid_ids,
+        definitions.GEOMETRY_COL: grid_cells
+    }, crs=definitions.BNG_CRS)
 
 
 def _merge_on_key(
@@ -575,7 +579,11 @@ def _merge_on_key(
         raise KeyError(f"Merge key '{key}' missing in grid.")
     merged = reduce(lambda left, right: left.merge(right, on=key, how="outer"), df_list)
     merged_df = merged.merge(grid, on=key, how="left", validate="one_to_many")
-    return gpd.GeoDataFrame(merged_df, geometry=GEOMETRY_COL, crs=grid.crs)
+    return gpd.GeoDataFrame(
+        merged_df,
+        geometry=definitions.GEOMETRY_COL,
+        crs=grid.crs
+    )
 
 
 def _calculate_risk_threshold(
@@ -586,7 +594,7 @@ def _calculate_risk_threshold(
     invert: bool = False,
 ) -> pd.DataFrame:
     """Calculate risk level of a given column based on a threshold."""
-    for scenario in Scenarios:
+    for scenario in definitions.Scenarios:
         col_name = f"{base_col}_{scenario}"
         out_name = f"{output_col}_{scenario}"
 
@@ -603,10 +611,12 @@ def _calculate_risk_threshold(
 
 
 def calculate_composite_score(
-    risk_data: pd.DataFrame, weights: dict[RiskColumn, float], output_col: RiskColumn
+    risk_data: pd.DataFrame,
+    weights: dict[definitions.RiskColumn, float],
+    output_col: definitions.RiskColumn
 ) -> pd.DataFrame:
     """Calculate composite score given a dataframe with variables and corresponding weights."""
-    for scenario in Scenarios:
+    for scenario in definitions.Scenarios:
         risk_data[f"{output_col}_{scenario}"] = sum(
             risk_data[f"{col}_{scenario}"] * weight for col, weight in weights.items()
         )
@@ -672,7 +682,7 @@ def _overlay_and_clean(
 
 def plot_choropleth(
     risk_data: gpd.GeoDataFrame,
-    column: RiskColumn,
+    column: str | definitions.RiskColumn,
     title: str,
     out_path: pathlib.Path,
     *,
@@ -680,6 +690,7 @@ def plot_choropleth(
     linewidth: float = 0.1,
     edgecolor: str | None = "black",
     basemap_source: xyzservices.TileProvider | str | None = None,
+    cmap_column: definitions.RiskColumn | None = None,
 ) -> None:
     """Plot a choropleth map of the given column in the risk data.
 
@@ -690,8 +701,8 @@ def plot_choropleth(
     ----------
     risk_data : gpd.GeoDataFrame
         GeoDataFrame containing the risk data to plot.
-    column : RiskColumn
-        The column to plot, which should be a subclass of RiskColumn.
+    column : str | definitions.RiskColumn
+        Base column name (without scenario suffix), or a RiskColumn.
     title : str
         The title for the plots.
     out_path : pathlib.Path
@@ -704,6 +715,8 @@ def plot_choropleth(
         The color of the edges of the polygons, by default "black".
     basemap_source : xyzservices.TileProvider | str | None, optional
         The source for the basemap tiles. If none, no basemap is added. By default None.
+    cmap_column : definitions.RiskColumn | None, optional
+        RiskColumn used to derive colormap when `column` is passed as string.
 
     Returns
     -------
@@ -712,13 +725,28 @@ def plot_choropleth(
     if basemap_source is not None:
         risk_data = risk_data.to_crs(epsg=3857)
 
-    cmap = column.get_cmap()
+    if isinstance(column, definitions.RiskColumn):
+        column_base = str(column)
+        cmap = column.get_cmap()
+    else:
+        if cmap_column is None:
+            raise ValueError("cmap_column is required when column is passed as a string.")
+        column_base = column
+        cmap = cmap_column.get_cmap()
 
     _fig, ax = plt.subplots(1, 2, figsize=(16, 8))
 
-    for axis, scenario in zip(ax, [Scenarios.CURRENT, Scenarios.FUTURE], strict=False):
+    for axis, scenario in zip(
+        ax,
+        [
+            definitions.Scenarios.CURRENT,
+            definitions.Scenarios.FUTURE_2DEG,
+            definitions.Scenarios.FUTURE_4DEG
+        ],
+        strict=False
+    ):
         risk_data.plot(
-            column=f"{column}_{scenario}",
+            column=f"{column_base}_{scenario}",
             cmap=cmap,
             linewidth=linewidth,
             ax=axis,
@@ -742,7 +770,7 @@ def plot_choropleth(
 
 def _plot_raster_choropleth(
     raster: np.ndarray,
-    column: RiskColumn,
+    column: definitions.RiskColumn,
     *,
     band_current: int,
     band_future: int,
@@ -757,8 +785,8 @@ def _plot_raster_choropleth(
 
     im = {}
     for axis, band_title, band in (
-        (ax[0], Scenarios.CURRENT.title(), band_current),
-        (ax[1], Scenarios.FUTURE.title(), band_future),
+        (ax[0], definitions.Scenarios.CURRENT.title(), band_current),
+        (ax[1], definitions.Scenarios.FUTURE_2DEG.title(), band_future),
     ):
         im[band] = axis.imshow(
             raster[band], cmap=cmap, vmin=feature_range[0], vmax=feature_range[1]
@@ -772,14 +800,16 @@ def _plot_raster_choropleth(
 
 
 def _validate_index(
-    index: gpd.GeoDataFrame, index_vars: list[RiskColumn], feature_range: tuple[int, int]
+    index: gpd.GeoDataFrame,
+    index_vars: list[str | definitions.RiskColumn],
+    feature_range: tuple[int, int]
 ) -> None:
     """Validate a given index."""
     na_counts = index.isna().sum()
     if na_counts.any():
         LOG.warning("Index contains missing values: \n%s", na_counts[na_counts > 0])
 
-    for scenario in Scenarios:
+    for scenario in definitions.Scenarios:
         for var in index_vars:
             col = f"{var}_{scenario}"
             if col not in index.columns:
@@ -789,6 +819,12 @@ def _validate_index(
                 raise ValueError(
                     f"{var.replace('_', ' ').title()} for {scenario} "
                     f"contains values outside {feature_range[0]}-{feature_range[1]}."
+                )
+            if not valid_values.isin(range(feature_range[0], feature_range[1] + 1)).all():
+                raise ValueError(
+                    f"{var.replace('_', ' ').title()} for {scenario} "
+                    f"contains non-integer values within "
+                    f"{feature_range[0]}-{feature_range[1]}."
                 )
 
 
@@ -813,28 +849,36 @@ def _validate_raster_index_tile(
 
 def _audit_index(
     index: gpd.GeoDataFrame | np.ndarray,
-    index_vars: list[RiskColumn],
+    index_vars: list[str | definitions.RiskColumn],
     out_path: pathlib.Path,
     feature_range: tuple[int, int],
+    cmap_column: definitions.RiskColumn | None = None,
 ) -> None:
     """Audit a given index."""
     out_path.mkdir(parents=True, exist_ok=True)
 
     for var in index_vars:
+        if isinstance(var, definitions.RiskColumn):
+            title_var = str(var)
+            plot_cmap_column = None
+        else:
+            title_var = var
+            plot_cmap_column = cmap_column
         # Plot Choropleth Maps for each variable
         plot_choropleth(
             risk_data=index,
             column=var,
-            title=f"{var.replace('_', ' ').title()}",
+            title=f"{title_var.replace('_', ' ').title()}",
             out_path=out_path / f"{var}_choropleth.png",
             feature_range=feature_range,
             basemap_source=CARTO_POSITRON_LIGHT + CARTO_API_KEY,
+            cmap_column=plot_cmap_column,
         )
 
 
 def _audit_raster_index(
     index: np.ndarray,
-    index_vars: list[RiskColumn],
+    index_vars: list[definitions.RiskColumn],
     out_path: pathlib.Path,
     feature_range: tuple[int, int],
 ) -> None:
@@ -842,7 +886,7 @@ def _audit_raster_index(
     out_path.mkdir(parents=True, exist_ok=True)
 
     for var in index_vars:
-        band_current, band_future = FloodingBands.get_band_map()[var]
+        band_current, band_future = definitions.FloodingBands.get_band_map()[var]
         # Plot Choropleth Maps for each variable
         _plot_raster_choropleth(
             raster=index,
@@ -914,26 +958,28 @@ def _extreme_weather_index(config: model_config.Config) -> None:
     """Combine extreme heat, extreme cold, drought and storm indexes into a single index."""
     LOG.info("Calculating extreme weather risk index...")
     extreme_heat = _extreme_heat_index(config, "tasmax")
-    extreme_cold = _extreme_cold_index(config)
-    drought = _drought_index(config)
-    storm = _storm_index(config)
+
+    extreme_cold = pd.DataFrame()
+    drought = pd.DataFrame()
+    storm = pd.DataFrame()
+
 
     LOG.info("Combining extreme heat, extreme cold, drought and storm indexes.")
     extreme_heat_cold = extreme_heat[
         [
             "grid_id",
             "part",
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.CURRENT}",
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.FUTURE}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.FUTURE_2DEG}",
         ]
     ].merge(
         extreme_cold[
             [
                 "grid_id",
                 "part",
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.FUTURE}",
-                GEOMETRY_COL,
+                f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.FUTURE_2DEG}",
+                definitions.GEOMETRY_COL,
             ]
         ],
         on=["grid_id", "part"],
@@ -941,7 +987,7 @@ def _extreme_weather_index(config: model_config.Config) -> None:
     )
 
     extreme_heat_cold = gpd.GeoDataFrame(
-        extreme_heat_cold, geometry=GEOMETRY_COL, crs=BNG_CRS
+        extreme_heat_cold, geometry=definitions.GEOMETRY_COL, crs=definitions.BNG_CRS
     )
     extreme_heat_cold = extreme_heat_cold.drop(columns=["grid_id", "part"])
 
@@ -949,57 +995,63 @@ def _extreme_weather_index(config: model_config.Config) -> None:
         extreme_heat_cold,
         drought[
             [
-                f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.FUTURE}",
-                GEOMETRY_COL,
+                f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.FUTURE_2DEG}",
+                definitions.GEOMETRY_COL,
             ]
         ],
         storm[
             [
-                f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.FUTURE}",
-                GEOMETRY_COL,
+                f"{definitions.ExtremeWeatherSubHazards.STORM}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.ExtremeWeatherSubHazards.STORM}_{definitions.Scenarios.FUTURE_2DEG}",
+                definitions.GEOMETRY_COL,
             ]
         ],
-        target_crs=BNG_CRS,
+        target_crs=definitions.BNG_CRS,
     )
 
     extreme_weather_risk = _iterative_spatial_infilling(
         extreme_weather_risk,
         [
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.CURRENT}",
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_HEAT}_{Scenarios.FUTURE}",
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.CURRENT}",
-            f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.FUTURE}",
-            f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.CURRENT}",
-            f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.FUTURE}",
-            f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.CURRENT}",
-            f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.FUTURE}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.FUTURE_2DEG}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.FUTURE_2DEG}",
+            f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.FUTURE_2DEG}",
+            f"{definitions.ExtremeWeatherSubHazards.STORM}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.STORM}_{definitions.Scenarios.FUTURE_2DEG}",
         ],
         _EXTREME_WEATHER_NEAREST_JOIN_MAX_DISTANCE,
     )
 
     extreme_weather_risk = calculate_composite_score(
         extreme_weather_risk,
-        config.weights.main_hazard_weights(MainHazardLikelihoodCols.EXTREME_WEATHER),
-        MainHazardLikelihoodCols.EXTREME_WEATHER,
+        config.weights.main_hazard_weights(definitions.MainHazards.EXTREME_WEATHER),
+        definitions.MainHazards.EXTREME_WEATHER,
     )
 
     feature_range = (config.parameters.score_min, config.parameters.score_max)
 
     extreme_weather_risk = gpd.GeoDataFrame(
-        extreme_weather_risk, geometry=GEOMETRY_COL, crs=BNG_CRS
+        extreme_weather_risk, geometry=definitions.GEOMETRY_COL, crs=definitions.BNG_CRS
     )
 
     _validate_index(
         extreme_weather_risk,
-        [*ExtremeWeatherLikelihoodCols, MainHazardLikelihoodCols.EXTREME_WEATHER],
+        [
+            *definitions.ExtremeWeatherSubHazards,
+            definitions.MainHazards.EXTREME_WEATHER
+        ],
         feature_range,
     )
 
     _audit_index(
         extreme_weather_risk,
-        [*ExtremeWeatherLikelihoodCols, MainHazardLikelihoodCols.EXTREME_WEATHER],
+        [
+            *definitions.ExtremeWeatherSubHazards,
+            definitions.MainHazards.EXTREME_WEATHER
+        ],
         config.paths.extreme_weather_index_audit,
         feature_range,
     )
@@ -1020,12 +1072,8 @@ def _extreme_heat_index(
 ) -> gpd.GeoDataFrame:
     """Combine several datasets into extreme heat index by merging on their hazard grid."""
     LOG.info("Calculating extreme heat index...")
-    extreme_heat_index = gpd.GeoDataFrame(geometry=[], crs=BNG_CRS)
-    for scenario in [
-        Scenarios.CURRENT,
-        f"{Scenarios.FUTURE}_2deg",
-        f"{Scenarios.FUTURE}_4deg"
-    ]:
+    extreme_heat_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+    for scenario in definitions.Scenarios:
         LOG.info("Processing scenario: %s", scenario)
         with xr.open_dataset(
             config.paths.chess_scape_model_input(variable, scenario)
@@ -1041,38 +1089,41 @@ def _extreme_heat_index(
             frequency = _calculate_threshold_frequency(
                 tasmax_data,
                 thresholds={
-                    "hot_day_frequency": _HOT_DAY_THRESHOLD_C,
-                    "extreme_day_frequency": _EXTREME_DAY_THRESHOLD_C,
+                    definitions.ExtremeHeatSubHazards.HOT_DAY.frequency: _HOT_DAY_THRESHOLD_C,
+                    definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency:
+                      _EXTREME_DAY_THRESHOLD_C,
                 },
                 comparison="above",
             )
             tasmax_agg = xr.Dataset(
                 data_vars={
-                    "extreme_heat_intensity": intensity,
-                    "hot_day_frequency": frequency["hot_day_frequency"],
-                    "extreme_day_frequency": frequency["extreme_day_frequency"],
+                    definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.intensity: intensity,
+                    definitions.ExtremeHeatSubHazards.HOT_DAY.frequency:
+                    frequency[definitions.ExtremeHeatSubHazards.HOT_DAY.frequency],
+                    definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency:
+                    frequency[definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency],
                 }
             )
             tasmax_agg = _combine_climate_variables(
                 tasmax_agg,
                 variable_weights={
-                    "hot_day_frequency": 1,
-                    "extreme_day_frequency": 2,
+                    definitions.ExtremeHeatSubHazards.HOT_DAY.frequency: 1,
+                    definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency: 2,
                 },
-                output_name="extreme_heat_frequency",
+                output_name=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.frequency,
             )
             # TODO (DJ): Update thresholds later, lead to overly conservative classification
             # Consider less arbitrary thresholds, use exceedance above an impact threshold?
             # Consult DARe transport specific thresholds
             thresholds = {
-                "extreme_heat_intensity": { # 99th percentile thresholds
+                definitions.ClimateExposureTypes.INTENSITY: {
                     1: 0.0,
                     2: 24.0,
                     3: 26.0,
                     4: 28.0,
                     5: 30.0
                 },
-                "extreme_heat_frequency": {
+                definitions.ClimateExposureTypes.FREQUENCY: {
                     1: 0,
                     2: 1,
                     3: 2,
@@ -1089,56 +1140,91 @@ def _extreme_heat_index(
             extreme_heat_index_ds = ccra_matrix_calculate(
                 tasmax_classified,
                 matrix_variables=[
-                    "extreme_heat_intensity_class",
-                    "extreme_heat_frequency_class"
+                    definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.intensity,
+                    definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.frequency
                 ],
                 composite_range=(1, 5),
-                output_name="extreme_heat_likelihood"
+                output_name=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.likelihood
             )
 
         extreme_heat_index_df = extreme_heat_index_ds.to_dataframe().reset_index()
 
         extreme_heat_index_df = extreme_heat_index_df[
-            extreme_heat_index_df["extreme_heat_likelihood"].notna()
+            extreme_heat_index_df[definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.likelihood].notna()
         ].reset_index(drop=True)
 
-        extreme_heat_index_df["geometry"] = [
+        extreme_heat_index_df[definitions.GEOMETRY_COL] = [
             cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
             for x, y in zip(
-                extreme_heat_index_df["x"], extreme_heat_index_df["y"], strict=False
+                extreme_heat_index_df[definitions.ClimateDimensions.X],
+                extreme_heat_index_df[definitions.ClimateDimensions.Y],
+                strict=False
             )
         ]
         extreme_heat_index_gdf = gpd.GeoDataFrame(
             extreme_heat_index_df,
-            geometry="geometry",
-            crs="EPSG:27700"
+            geometry=definitions.GEOMETRY_COL,
+            crs=definitions.BNG_CRS
         )
 
         extreme_heat_index_gdf = extreme_heat_index_gdf.drop(
-            columns=["quantile", "x", "y"],
+            columns=[ # TODO (DJ): Consider keeping all contributing columns
+                definitions.ClimateDimensions.X,
+                definitions.ClimateDimensions.Y,
+                definitions.ExtremeHeatSubHazards.HOT_DAY.frequency,
+                definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency
+            ],
             errors="ignore"
         )
 
         extreme_heat_index_gdf.columns = [
             f"{col}_{scenario}"
             for col in extreme_heat_index_gdf.columns
-            if col != "geometry"
-        ] + ["geometry"]
+            if col != definitions.GEOMETRY_COL
+        ] + [definitions.GEOMETRY_COL]
 
         if extreme_heat_index.empty:
             extreme_heat_index = extreme_heat_index_gdf.copy()
         else:
             extreme_heat_index = extreme_heat_index.merge(
                 extreme_heat_index_gdf,
-                on=["geometry"],
+                on=[definitions.GEOMETRY_COL],
                 how="inner",
                 validate="one_to_one"
             )
 
+    _validate_index(
+        extreme_heat_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.intensity,
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.frequency,
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.likelihood
+        ],
+        feature_range=(1, 5)
+    )
+
+    # TODO (DJ): Fix legend in choropleth to handle discrete class values
+    _audit_index(
+        extreme_heat_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.intensity,
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.frequency,
+            definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.likelihood
+        ],
+        out_path=config.paths.extreme_heat_audit,
+        feature_range=(1, 5),
+        cmap_column=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT,
+    )
+
     extreme_heat_index.to_file(
-        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim output/extreme_heat_index.gpkg",
+        config.paths.extreme_heat_index_model_interim_output,
         driver="GPKG"
     )
+
+    # TODO (DJ): New validate and audit index functions?
+
+    # TODO (DJ): Iterative spatial infilling? Grids don't cover all coastline, may need to
+    # pad out missing grid cells along the coastline to ensure complete coverage
 
     return extreme_heat_index
 
@@ -1146,330 +1232,11 @@ def _extreme_heat_index(
 #### EXTREME COLD
 
 
-def _extreme_cold_index(
-    config: model_config.Config, hazard_grid: gpd.GeoDataFrame
-) -> gpd.GeoDataFrame:
-    """Combine several datasets into extreme cold index by merging on their hazard grid."""
-    LOG.info("Calculating extreme cold index...")
-    temp_min = pd.read_csv(config.paths.winter_min_temperature_model_input)
-    frost = pd.read_csv(config.paths.frost_days_model_input)
-    icing = pd.read_csv(config.paths.icing_days_model_input)
-
-    extreme_cold = _merge_on_key([temp_min, frost, icing], hazard_grid, "grid_id")
-
-    extreme_cold = _calculate_risk_threshold(
-        extreme_cold,
-        ExtremeColdCols.MIN_TEMP_WINTER,
-        ExtremeColdCols.MIN_TEMP_WINTER,
-        _EXTREME_COLD_RISK_THRESHOLD,
-        invert=True,
-    )
-
-    feature_range = (config.parameters.score_min, config.parameters.score_max)
-    extreme_cold = min_max_scaling_pair(
-        extreme_cold,
-        [
-            (
-                f"{ExtremeColdCols.MIN_TEMP_WINTER}_{Scenarios.CURRENT}",
-                f"{ExtremeColdCols.MIN_TEMP_WINTER}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{ExtremeColdCols.FROST_DAYS}_{Scenarios.CURRENT}",
-                f"{ExtremeColdCols.FROST_DAYS}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{ExtremeColdCols.ICING_DAYS}_{Scenarios.CURRENT}",
-                f"{ExtremeColdCols.ICING_DAYS}_{Scenarios.FUTURE}",
-            ),
-        ],
-        feature_range,
-    )
-
-    extreme_cold = calculate_composite_score(
-        extreme_cold,
-        config.weights.extreme_weather_sub_hazard_weights(
-            ExtremeWeatherLikelihoodCols.EXTREME_COLD
-        ),
-        ExtremeWeatherLikelihoodCols.EXTREME_COLD,
-    )
-
-    extreme_cold = min_max_scaling_pair(
-        extreme_cold,
-        [
-            (
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.EXTREME_COLD}_{Scenarios.FUTURE}",
-            )
-        ],
-        feature_range,
-    )
-
-    extreme_cold = gpd.GeoDataFrame(extreme_cold, geometry=GEOMETRY_COL, crs=hazard_grid.crs)
-
-    _validate_index(
-        extreme_cold,
-        [*ExtremeColdCols, ExtremeWeatherLikelihoodCols.EXTREME_COLD],
-        feature_range,
-    )
-
-    _audit_index(
-        extreme_cold,
-        [*ExtremeColdCols, ExtremeWeatherLikelihoodCols.EXTREME_COLD],
-        config.paths.extreme_cold_audit,
-        feature_range,
-    )
-
-    LOG.info("Extreme cold index calculation complete.")
-    return extreme_cold
-
-
 #### DROUGHT
-
-
-def _drought_index(
-    config: model_config.Config, hazard_grid: gpd.GeoDataFrame
-) -> gpd.GeoDataFrame:
-    """Combine several datasets into single drought index with spatial overlay."""
-    LOG.info("Calculating drought index...")
-    drought = gpd.read_file(config.paths.drought_severity_index_model_input)
-    precip_sum = pd.read_csv(config.paths.summer_precipitation_model_input)
-
-    precip_sum_grid = precip_sum.merge(hazard_grid, on="grid_id")
-    precip_sum_gdf = gpd.GeoDataFrame(
-        precip_sum_grid, geometry=GEOMETRY_COL, crs=hazard_grid.crs
-    )
-    precip_sum_gdf = precip_sum_gdf[
-        [
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}",
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}",
-            GEOMETRY_COL,
-        ]
-    ]
-
-    drought_risk = _overlay_and_clean(precip_sum_gdf, drought, target_crs=BNG_CRS)
-
-    drought_risk = _iterative_spatial_infilling(
-        drought_risk,
-        [
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}",
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}",
-            f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.CURRENT}",
-            f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.FUTURE}",
-        ],
-        _DROUGHT_NEAREST_JOIN_MAX_DISTANCE,
-    )
-
-    drought_risk = drought_risk[
-        [
-            f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.CURRENT}",
-            f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.FUTURE}",
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}",
-            f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}",
-            GEOMETRY_COL,
-        ]
-    ]
-
-    feature_range = (config.parameters.score_min, config.parameters.score_max)
-    drought_risk = min_max_scaling_pair(
-        drought_risk,
-        [
-            (
-                f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.CURRENT}",
-                f"{DroughtCols.DROUGHT_SEVERITY_INDEX}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}",
-                f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}",
-            ),
-        ],
-        feature_range,
-    )
-
-    # Reverse the polarity for precipitation
-    drought_risk[f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}"] = (
-        config.parameters.score_max
-        - drought_risk[f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.CURRENT}"]
-    )
-    drought_risk[f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}"] = (
-        config.parameters.score_max
-        - drought_risk[f"{DroughtCols.PRECIP_SUMMER}_{Scenarios.FUTURE}"]
-    )
-
-    drought_risk = calculate_composite_score(
-        drought_risk,
-        config.weights.extreme_weather_sub_hazard_weights(
-            ExtremeWeatherLikelihoodCols.DROUGHT
-        ),
-        ExtremeWeatherLikelihoodCols.DROUGHT,
-    )
-
-    drought_risk = min_max_scaling_pair(
-        drought_risk,
-        [
-            (
-                f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.DROUGHT}_{Scenarios.FUTURE}",
-            )
-        ],
-        feature_range,
-    )
-
-    drought_risk = gpd.GeoDataFrame(drought_risk, geometry=GEOMETRY_COL, crs=BNG_CRS)
-
-    feature_range = (config.parameters.score_min, config.parameters.score_max)
-    _validate_index(
-        drought_risk, [*DroughtCols, ExtremeWeatherLikelihoodCols.DROUGHT], feature_range
-    )
-
-    _audit_index(
-        drought_risk,
-        [*DroughtCols, ExtremeWeatherLikelihoodCols.DROUGHT],
-        config.paths.drought_audit,
-        feature_range,
-    )
-
-    LOG.info("Drought index calculation complete.")
-    return drought_risk
 
 
 #### STORMS
 
-
-def _storm_index(
-    config: model_config.Config, hazard_grid: gpd.GeoDataFrame
-) -> gpd.GeoDataFrame:
-    """Combine several datasets into a single storm index with a spatial overlay."""
-    LOG.info("Calculating storm index...")
-    precip_win = pd.read_csv(config.paths.winter_precipitation_model_input)
-    rain_days = gpd.read_file(config.paths.rain_days_model_input)
-    wind_spd = gpd.read_file(config.paths.wind_speed_model_input)
-    wdr = gpd.read_file(config.paths.wind_driven_rain_model_input)
-
-    precip_win_grid = precip_win.merge(
-        hazard_grid, on="grid_id", how="left", validate="one_to_many"
-    )
-    precip_win_gdf = gpd.GeoDataFrame(
-        precip_win_grid, geometry=GEOMETRY_COL, crs=hazard_grid.crs
-    )
-    precip_win_gdf = precip_win_gdf[
-        [
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.CURRENT}",
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.FUTURE}",
-            GEOMETRY_COL,
-        ]
-    ]
-
-    storm_risk = _overlay_and_clean(
-        wind_spd,
-        rain_days,
-        precip_win_gdf,
-        wdr,
-        target_crs=BNG_CRS,
-    )
-
-    storm_risk = storm_risk[
-        [
-            f"{StormCols.RAIN_DAYS}_{Scenarios.CURRENT}",
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.CURRENT}",
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.FUTURE}",
-            f"{StormCols.WIND_SPEED}_{Scenarios.CURRENT}",
-            f"{StormCols.WIND_SPEED}_{Scenarios.FUTURE}",
-            f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.CURRENT}",
-            f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.FUTURE}",
-            f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.CURRENT}",
-            f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.FUTURE}",
-            GEOMETRY_COL,
-        ]
-    ]
-
-    storm_risk = _iterative_spatial_infilling(
-        storm_risk,
-        [
-            f"{StormCols.RAIN_DAYS}_{Scenarios.CURRENT}",
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.CURRENT}",
-            f"{StormCols.PRECIP_WINTER}_{Scenarios.FUTURE}",
-            f"{StormCols.WIND_SPEED}_{Scenarios.CURRENT}",
-            f"{StormCols.WIND_SPEED}_{Scenarios.FUTURE}",
-            f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.CURRENT}",
-            f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.FUTURE}",
-            f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.CURRENT}",
-            f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.FUTURE}",
-        ],
-        _STORM_NEAREST_JOIN_MAX_DISTANCE,
-    )
-
-    storm_risk[f"{StormCols.WIND_SPEED}_{Scenarios.CURRENT}"] = storm_risk[
-        f"{StormCols.WIND_SPEED}_{Scenarios.CURRENT}"
-    ].apply(_wind_risk_scaled)
-    storm_risk[f"{StormCols.WIND_SPEED}_{Scenarios.FUTURE}"] = storm_risk[
-        f"{StormCols.WIND_SPEED}_{Scenarios.FUTURE}"
-    ].apply(_wind_risk_scaled)
-
-    feature_range = (config.parameters.score_min, config.parameters.score_max)
-    storm_risk = min_max_scaling_pair(
-        storm_risk,
-        [
-            (
-                f"{StormCols.WIND_SPEED}_{Scenarios.CURRENT}",
-                f"{StormCols.WIND_SPEED}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{StormCols.PRECIP_WINTER}_{Scenarios.CURRENT}",
-                f"{StormCols.PRECIP_WINTER}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.CURRENT}",
-                f"{StormCols.EXCEEDANCE_DAYS}_{Scenarios.FUTURE}",
-            ),
-            (
-                f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.CURRENT}",
-                f"{StormCols.WIND_DRIVEN_RAIN_INDEX}_{Scenarios.FUTURE}",
-            ),
-        ],
-        feature_range,
-    )
-
-    # Scale rain days on its own, then duplicate
-    scaler = sklearn.preprocessing.MinMaxScaler(feature_range=feature_range)
-    storm_risk[f"{StormCols.RAIN_DAYS}_{Scenarios.CURRENT}"] = scaler.fit_transform(
-        storm_risk[[f"{StormCols.RAIN_DAYS}_{Scenarios.CURRENT}"]]
-    ).clip(*feature_range)
-    storm_risk[f"{StormCols.RAIN_DAYS}_{Scenarios.FUTURE}"] = storm_risk[
-        f"{StormCols.RAIN_DAYS}_{Scenarios.CURRENT}"
-    ].clip(*feature_range)
-
-    storm_risk = calculate_composite_score(
-        storm_risk,
-        config.weights.extreme_weather_sub_hazard_weights(ExtremeWeatherLikelihoodCols.STORM),
-        ExtremeWeatherLikelihoodCols.STORM,
-    )
-
-    storm_risk = min_max_scaling_pair(
-        storm_risk,
-        [
-            (
-                f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.CURRENT}",
-                f"{ExtremeWeatherLikelihoodCols.STORM}_{Scenarios.FUTURE}",
-            )
-        ],
-        feature_range,
-    )
-
-    storm_risk = gpd.GeoDataFrame(storm_risk, geometry=GEOMETRY_COL, crs=BNG_CRS)
-
-    _validate_index(
-        storm_risk, [*StormCols, ExtremeWeatherLikelihoodCols.STORM], feature_range
-    )
-
-    _audit_index(
-        storm_risk,
-        [*StormCols, ExtremeWeatherLikelihoodCols.STORM],
-        config.paths.storm_audit,
-        feature_range,
-    )
-
-    LOG.info("Storm index calculation complete.")
-    return storm_risk
 
 
 def _wind_risk_scaled(speed_metres_per_second: float) -> float:
@@ -1497,8 +1264,11 @@ def _flooding_index(
         f"{flooding_type}_flooding_likelihood_{scenario}": (
             config.paths.flooding_type_scenario_model_input(flooding_type, scenario)
         )
-        for flooding_type in [FloodingTypes.RIVERS_SEA, FloodingTypes.SURFACE_WATER]
-        for scenario in Scenarios
+        for flooding_type in [
+            definitions.FloodingTypes.RIVERS_SEA,
+            definitions.FloodingTypes.SURFACE_WATER
+        ]
+        for scenario in definitions.Scenarios
     }
 
     if config.switches.flooding_index_raster:
@@ -1517,7 +1287,7 @@ def _flooding_index_raster(
         flooding_paths,
         config.paths.flooding_risk_raster_model_interim_output,
         feature_range=(config.parameters.score_min, config.parameters.score_max),
-        flooding_weights=config.weights.main_hazard_weights(MainHazardLikelihoodCols.FLOODING),
+        flooding_weights=config.weights.main_hazard_weights(definitions.MainHazards.FLOODING),
     )
     LOG.info("Flooding risk index calculation complete.")
 
@@ -1529,16 +1299,16 @@ def _get_raster_metadata(
     all_bounds = np.array(
         [
             flood_layers[
-                f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.CURRENT}"
+                f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.CURRENT}"
             ].total_bounds,
             flood_layers[
-                f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.FUTURE}"
+                f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.FUTURE_2DEG}"
             ].total_bounds,
             flood_layers[
-                f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.CURRENT}"
+                f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.CURRENT}"
             ].total_bounds,
             flood_layers[
-                f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.FUTURE}"
+                f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.FUTURE_2DEG}"
             ].total_bounds,
         ]
     )
@@ -1571,7 +1341,7 @@ def _rasterize_and_stack_tiled(
     flooding_paths: dict[str, pathlib.Path],
     output_path: pathlib.Path,
     feature_range: tuple[float, float],
-    flooding_weights: dict[RiskColumn, float],
+    flooding_weights: dict[definitions.RiskColumn, float],
 ) -> None:
     """Rasterize and stack flood layers using a tiled approach."""
     flooding_layers = _read_and_map_flooding_layers(flooding_paths)
@@ -1579,9 +1349,9 @@ def _rasterize_and_stack_tiled(
     scaling_params = _flooding_raster_min_max(flooding_layers)
 
     col_band_map = {}
-    for col, (current_band, future_band) in FloodingBands.get_band_map().items():
-        col_band_map[f"{col}_{Scenarios.CURRENT}"] = current_band
-        col_band_map[f"{col}_{Scenarios.FUTURE}"] = future_band
+    for col, (current_band, future_band) in definitions.FloodingBands.get_band_map().items():
+        col_band_map[f"{col}_{definitions.Scenarios.CURRENT}"] = current_band
+        col_band_map[f"{col}_{definitions.Scenarios.FUTURE_2DEG}"] = future_band
 
     raster_metadata = _get_raster_metadata(flooding_layers)
 
@@ -1592,10 +1362,10 @@ def _rasterize_and_stack_tiled(
         driver="GTiff",
         width=raster_metadata["width"],
         height=raster_metadata["height"],
-        count=len(FloodingBands),
+        count=len(definitions.FloodingBands),
         dtype="float32",
         nodata=np.nan,
-        crs=BNG_CRS,
+        crs=definitions.BNG_CRS,
         transform=raster_metadata["transform"],
         tiled=True,
         blockxsize=1024,
@@ -1631,7 +1401,7 @@ def _read_and_map_flooding_layers(
         flooding_layers[flooding_layer_name] = gpd.read_file(flooding_path)
         flooding_layers[flooding_layer_name][flooding_layer_name] = flooding_layers[
             flooding_layer_name
-        ][flooding_layer_name].map(FloodingLikelihoodCols.get_likelihood_map())
+        ][flooding_layer_name].map(definitions.FloodingSubHazards.get_likelihood_map())
     return flooding_layers
 
 
@@ -1641,10 +1411,10 @@ def _process_raster_flooding_tile(
     *,
     raster_metadata: dict[str, int | rasterio.Affine],
     flooding_layers: dict[str, gpd.GeoDataFrame],
-    scaling_params: dict[FloodingLikelihoodCols, tuple[float, float]],
+    scaling_params: dict[definitions.FloodingSubHazards, tuple[float, float]],
     col_band_map: dict[str, int],
     feature_range: tuple[float, float],
-    flooding_weights: dict[RiskColumn, float],
+    flooding_weights: dict[definitions.RiskColumn, float],
     dst: rasterio.io.DatasetWriter,
 ) -> None:
     window = rasterio.windows.Window(
@@ -1657,7 +1427,7 @@ def _process_raster_flooding_tile(
     tile_transform = rasterio.windows.transform(window, raster_metadata["transform"])
 
     tile_stack = np.full(
-        (len(FloodingBands), window.height, window.width), np.nan, dtype="float32"
+        (len(definitions.FloodingBands), window.height, window.width), np.nan, dtype="float32"
     )
 
     for flooding_layer_name, flooding_layer in flooding_layers.items():
@@ -1699,8 +1469,10 @@ def _rasterize_write_flooding_layer(
     tile_transform: rasterio.Affine,
 ) -> np.ndarray:
     """Rasterize a single flooding layer, write to file, and update the tile stack."""
-    flooding_type = flooding_layer_name.replace(f"_{Scenarios.CURRENT}", "").replace(
-        f"_{Scenarios.FUTURE}", ""
+    flooding_type = (
+        flooding_layer_name # TODO (DJ): Update to work with multiple scenarios
+        .replace(f"_{definitions.Scenarios.CURRENT}", "")
+        .replace(f"_{definitions.Scenarios.FUTURE_2DEG}", "")
     )
     tile_geom = shapely.geometry.box(
         *(rasterio.windows.bounds(window, raster_metadata["transform"]))
@@ -1733,7 +1505,7 @@ def _rasterize_write_flooding_layer(
     _validate_raster_index_tile(tile, feature_range)
 
     if np.isnan(tile).any():
-        tile[np.isnan(tile)] = RASTER_UNAVAILABLE
+        tile[np.isnan(tile)] = definitions.RASTER_UNAVAILABLE
 
     dst.write(tile, indexes=band + 1, window=window)
 
@@ -1743,7 +1515,7 @@ def _rasterize_write_flooding_layer(
 def _calculate_composite_flooding_raster(
     tile_stack: np.ndarray,
     feature_range: tuple[float, float],
-    flooding_weights: dict[RiskColumn, float],
+    flooding_weights: dict[definitions.RiskColumn, float],
     dst: rasterio.io.DatasetWriter,
     window: rasterio.windows.Window,
 ) -> None:
@@ -1751,54 +1523,64 @@ def _calculate_composite_flooding_raster(
     if np.isnan(tile_stack).all():
         return
 
-    rivers_current_tile = tile_stack[FloodingBands.RIVERS_CURRENT.value]
-    rivers_future_tile = tile_stack[FloodingBands.RIVERS_FUTURE.value]
-    surface_current_tile = tile_stack[FloodingBands.SURFACE_CURRENT.value]
-    surface_future_tile = tile_stack[FloodingBands.SURFACE_FUTURE.value]
+    rivers_current_tile = tile_stack[definitions.FloodingBands.RIVERS_CURRENT.value]
+    rivers_future_tile = tile_stack[definitions.FloodingBands.RIVERS_FUTURE.value]
+    surface_current_tile = tile_stack[definitions.FloodingBands.SURFACE_CURRENT.value]
+    surface_future_tile = tile_stack[definitions.FloodingBands.SURFACE_FUTURE.value]
 
     composite_current = (
-        rivers_current_tile * flooding_weights[FloodingLikelihoodCols.RIVERS_SEA]
-        + surface_current_tile * flooding_weights[FloodingLikelihoodCols.SURFACE_WATER]
+        rivers_current_tile * flooding_weights[definitions.FloodingSubHazards.RIVERS_SEA]
+        + surface_current_tile * flooding_weights[
+            definitions.FloodingSubHazards.SURFACE_WATER
+        ]
     )
 
     composite_future = (
-        rivers_future_tile * flooding_weights[FloodingLikelihoodCols.RIVERS_SEA]
-        + surface_future_tile * flooding_weights[FloodingLikelihoodCols.SURFACE_WATER]
+        rivers_future_tile * flooding_weights[definitions.FloodingSubHazards.RIVERS_SEA]
+        + surface_future_tile * flooding_weights[
+            definitions.FloodingSubHazards.SURFACE_WATER
+        ]
     )
 
     _validate_raster_index_tile(composite_current, feature_range)
     _validate_raster_index_tile(composite_future, feature_range)
 
     if np.isnan(composite_current).any():
-        composite_current[np.isnan(composite_current)] = RASTER_UNAVAILABLE
+        composite_current[np.isnan(composite_current)] = definitions.RASTER_UNAVAILABLE
     if np.isnan(composite_future).any():
-        composite_future[np.isnan(composite_future)] = RASTER_UNAVAILABLE
+        composite_future[np.isnan(composite_future)] = definitions.RASTER_UNAVAILABLE
 
     dst.write(
-        composite_current, indexes=FloodingBands.FLOODING_CURRENT.value + 1, window=window
+        composite_current,
+        indexes=definitions.FloodingBands.FLOODING_CURRENT.value + 1,
+        window=window
     )
-    dst.write(composite_future, indexes=FloodingBands.FLOODING_FUTURE.value + 1, window=window)
+    dst.write(
+        composite_future,
+        indexes=definitions.FloodingBands.FLOODING_FUTURE.value + 1,
+        window=window
+    )
 
 
 def _flooding_raster_min_max(
     flooding_layers: dict[str, gpd.GeoDataFrame],
-) -> dict[FloodingLikelihoodCols, tuple[float, float]]:
+) -> dict[definitions.FloodingSubHazards, tuple[float, float]]:
     scaling_params = {}
-    for risk_col in FloodingLikelihoodCols:
+    for risk_col in definitions.FloodingSubHazards:
         combined_min = min(
-            flooding_layers[f"{risk_col}_{Scenarios.CURRENT}"][
-                f"{risk_col}_{Scenarios.CURRENT}"
+            flooding_layers[f"{risk_col}_{definitions.Scenarios.CURRENT}"][
+                f"{risk_col}_{definitions.Scenarios.CURRENT}"
             ].min(),
-            flooding_layers[f"{risk_col}_{Scenarios.FUTURE}"][
-                f"{risk_col}_{Scenarios.FUTURE}"
+            flooding_layers[f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"][
+                f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"
             ].min(),
         )
         combined_max = max(
-            flooding_layers[f"{risk_col}_{Scenarios.CURRENT}"][
-                f"{risk_col}_{Scenarios.CURRENT}"
+            flooding_layers[f"{risk_col}_{definitions.Scenarios.CURRENT}"][
+                f"{risk_col}_{definitions.Scenarios.CURRENT}"
             ].max(),
-            flooding_layers[f"{risk_col}_{Scenarios.FUTURE}"][
-                f"{risk_col}_{Scenarios.FUTURE}"
+            flooding_layers[f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"][
+                f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"
             ].max(),
         )
         scaling_params[risk_col] = (combined_min, combined_max)
@@ -1820,8 +1602,8 @@ def _flooding_index_vector(
             config,
             boundary,
             flooding_paths,
-            crs=BNG_CRS,
-            tile_size_m=FLOODING_TILE_SIZE_M,
+            crs=definitions.BNG_CRS,
+            tile_size_m=definitions.FLOODING_TILE_SIZE_M,
         )
 
     # Read the direct overlay result, and filter to region
@@ -1857,18 +1639,18 @@ def _flooding_index_vector(
 
     # Fill NA values with very low risk since no data means very low risk in the data
     flooding_risk = flooding_risk.fillna(
-        FloodingLikelihoodCols.get_likelihood_map()["Very low"]
+        definitions.FloodingSubHazards.get_likelihood_map()["Very low"]
     )
 
     # Map original risk categories to numeric scores
     for col in [
-        f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.CURRENT}",
-        f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.FUTURE}",
-        f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.CURRENT}",
-        f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.FUTURE}",
+        f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.CURRENT}",
+        f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.FUTURE_2DEG}",
+        f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.CURRENT}",
+        f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.FUTURE_2DEG}",
     ]:
         flooding_risk[col] = (
-            flooding_risk[col].map(FloodingLikelihoodCols.get_likelihood_map()).astype(float)
+            flooding_risk[col].map(definitions.FloodingSubHazards.get_likelihood_map()).astype(float)
         )
 
     feature_range = (config.parameters.score_min, config.parameters.score_max)
@@ -1876,12 +1658,12 @@ def _flooding_index_vector(
         flooding_risk,
         [
             (
-                f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.CURRENT}",
-                f"{FloodingLikelihoodCols.RIVERS_SEA}_{Scenarios.FUTURE}",
+                f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.FloodingSubHazards.RIVERS_SEA}_{definitions.Scenarios.FUTURE_2DEG}",
             ),
             (
-                f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.CURRENT}",
-                f"{FloodingLikelihoodCols.SURFACE_WATER}_{Scenarios.FUTURE}",
+                f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.FloodingSubHazards.SURFACE_WATER}_{definitions.Scenarios.FUTURE_2DEG}",
             ),
         ],
         feature_range,
@@ -1889,20 +1671,20 @@ def _flooding_index_vector(
 
     flooding_risk = calculate_composite_score(
         flooding_risk,
-        config.weights.main_hazard_weights(MainHazardLikelihoodCols.FLOODING),
-        MainHazardLikelihoodCols.FLOODING,
+        config.weights.main_hazard_weights(definitions.MainHazards.FLOODING),
+        definitions.MainHazards.FLOODING,
     )
 
     _validate_index(
         flooding_risk,
-        [*FloodingLikelihoodCols, MainHazardLikelihoodCols.FLOODING],
+        [*definitions.FloodingSubHazards, definitions.MainHazards.FLOODING],
         feature_range,
     )
 
     feature_range = (config.parameters.score_min, config.parameters.score_max)
     _audit_index(
         flooding_risk,
-        [*FloodingLikelihoodCols, MainHazardLikelihoodCols.FLOODING],
+        [*definitions.FloodingSubHazards, definitions.MainHazards.FLOODING],
         config.paths.flooding_audit,
         feature_range,
     )
@@ -2006,13 +1788,13 @@ def _process_flooding_overlay_tile(
         return None
 
     expected_cols = []
-    for scenario in Scenarios:
-        for flood_risk in FloodingLikelihoodCols:
+    for scenario in definitions.Scenarios:
+        for flood_risk in definitions.FloodingSubHazards:
             expected_cols.append(f"{flood_risk}_{scenario}")
             if f"{flood_risk}_{scenario}" not in tile_overlay.columns:
                 tile_overlay[f"{flood_risk}_{scenario}"] = None
 
-    return tile_overlay[[*expected_cols, GEOMETRY_COL]]
+    return tile_overlay[[*expected_cols, definitions.GEOMETRY_COL]]
 
 
 ### GROUND STABILITY
@@ -2024,37 +1806,43 @@ def _ground_stability_index(config: model_config.Config) -> None:
     feature_range = (config.parameters.score_min, config.parameters.score_max)
     if config.switches.ground_stability_premium:
         geosure_layers = {}
-        for geosure_hazard in GroundStabilityLikelihoodCols:
+        for geosure_hazard in definitions.GroundStabilitySubHazards:
             geosure_layers[geosure_hazard] = gpd.read_file(
                 config.paths.geosure_model_input(geosure_hazard)
             )
 
         ground_stability = _overlay_and_clean(
-            geosure_layers[GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS],
-            geosure_layers[GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND],
-            geosure_layers[GroundStabilityLikelihoodCols.LANDSLIDES],
-            geosure_layers[GroundStabilityLikelihoodCols.RUNNING_SAND],
-            geosure_layers[GroundStabilityLikelihoodCols.SHRINK_SWELL],
-            geosure_layers[GroundStabilityLikelihoodCols.SOLUBLE_ROCKS],
-            target_crs=BNG_CRS,
+            geosure_layers[definitions.GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS],
+            geosure_layers[definitions.GroundStabilitySubHazards.COMPRESSIBLE_GROUND],
+            geosure_layers[definitions.GroundStabilitySubHazards.LANDSLIDES],
+            geosure_layers[definitions.GroundStabilitySubHazards.RUNNING_SAND],
+            geosure_layers[definitions.GroundStabilitySubHazards.SHRINK_SWELL],
+            geosure_layers[definitions.GroundStabilitySubHazards.SOLUBLE_ROCKS],
+            target_crs=definitions.BNG_CRS,
         )
 
         # Convert risk columns from A-E to numeric scores
         risk_score_map = _create_ordered_risk_map(
             classes=["A", "B", "C", "D", "E"], feature_range=feature_range
         )
-        for col in GroundStabilityLikelihoodCols:
-            ground_stability[f"{col}_{Scenarios.CURRENT}"] = ground_stability[
-                f"{col}_{Scenarios.CURRENT}"
+        for col in definitions.GroundStabilitySubHazards:
+            ground_stability[f"{col}_{definitions.Scenarios.CURRENT}"] = ground_stability[
+                f"{col}_{definitions.Scenarios.CURRENT}"
             ].map(risk_score_map)
-            ground_stability[f"{col}_{Scenarios.FUTURE}"] = ground_stability[
-                f"{col}_{Scenarios.FUTURE}"
+            ground_stability[f"{col}_{definitions.Scenarios.FUTURE_2DEG}"] = ground_stability[
+                f"{col}_{definitions.Scenarios.FUTURE_2DEG}"
             ].map(risk_score_map)
 
         ground_stability = _iterative_spatial_infilling(
             ground_stability,
-            [f"{col}_{Scenarios.CURRENT}" for col in GroundStabilityLikelihoodCols]
-            + [f"{col}_{Scenarios.FUTURE}" for col in GroundStabilityLikelihoodCols],
+            [
+                f"{col}_{definitions.Scenarios.CURRENT}"
+                for col in definitions.GroundStabilitySubHazards
+            ]
+            + [
+                f"{col}_{definitions.Scenarios.FUTURE_2DEG}"
+                for col in definitions.GroundStabilitySubHazards
+            ],
             _GROUND_STABILITY_NEAREST_JOIN_MAX_DISTANCE,
         )
     else:
@@ -2063,29 +1851,35 @@ def _ground_stability_index(config: model_config.Config) -> None:
         risk_score_map = _create_ordered_risk_map(
             classes=[1, 2, 3], feature_range=feature_range
         )
-        for col in GroundStabilityLikelihoodCols:
-            ground_stability[f"{col}_{Scenarios.CURRENT}"] = ground_stability[
-                f"{col}_{Scenarios.CURRENT}"
+        for col in definitions.GroundStabilitySubHazards:
+            ground_stability[f"{col}_{definitions.Scenarios.CURRENT}"] = ground_stability[
+                f"{col}_{definitions.Scenarios.CURRENT}"
             ].map(risk_score_map)
-            ground_stability[f"{col}_{Scenarios.FUTURE}"] = ground_stability[
-                f"{col}_{Scenarios.FUTURE}"
+            ground_stability[f"{col}_{definitions.Scenarios.FUTURE_2DEG}"] = ground_stability[
+                f"{col}_{definitions.Scenarios.FUTURE_2DEG}"
             ].map(risk_score_map)
 
     ground_stability = calculate_composite_score(
         ground_stability,
-        config.weights.main_hazard_weights(MainHazardLikelihoodCols.GROUND_STABILITY),
-        MainHazardLikelihoodCols.GROUND_STABILITY,
+        config.weights.main_hazard_weights(definitions.MainHazards.GROUND_STABILITY),
+        definitions.MainHazards.GROUND_STABILITY,
     )
 
     _validate_index(
         ground_stability,
-        [*GroundStabilityLikelihoodCols, MainHazardLikelihoodCols.GROUND_STABILITY],
+        [
+            *definitions.GroundStabilitySubHazards,
+            definitions.MainHazards.GROUND_STABILITY
+        ],
         feature_range,
     )
 
     _audit_index(
         ground_stability,
-        [*GroundStabilityLikelihoodCols, MainHazardLikelihoodCols.GROUND_STABILITY],
+        [
+            *definitions.GroundStabilitySubHazards,
+            definitions.MainHazards.GROUND_STABILITY
+        ],
         config.paths.ground_stability_audit,
         feature_range,
     )
@@ -2116,43 +1910,49 @@ def _coastal_erosion_index(config: model_config.Config) -> None:
                 scenario,
             )
             # Create an empty file for the coastal erosion risk index
-            if scenario == Scenarios.CURRENT:
+            if scenario == definitions.Scenarios.CURRENT:
                 continue
             cleaning_funcs.write_to_file(
                 gpd.GeoDataFrame(
                     columns=[
-                        f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.CURRENT}",
-                        f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.FUTURE}",
-                        GEOMETRY_COL,
+                        f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.CURRENT}",
+                        f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.FUTURE_2DEG}",
+                        definitions.GEOMETRY_COL,
                     ],  # Empty GeoDataFrame
-                    geometry=GEOMETRY_COL,
-                    crs=BNG_CRS,
+                    geometry=definitions.GEOMETRY_COL,
+                    crs=definitions.BNG_CRS,
                 ),
                 config.paths.coastal_erosion_risk_model_interim_output,
             )
             return
 
-        coastal_erosion_risk[scenario][MainHazardLikelihoodCols.COASTAL_EROSION] = (
+        coastal_erosion_risk[scenario][
+            definitions.MainHazards.COASTAL_EROSION
+        ] = (
             config.parameters.score_max
         )
 
         coastal_erosion_risk[scenario] = coastal_erosion_risk[scenario].rename(
             columns={
-                f"{MainHazardLikelihoodCols.COASTAL_EROSION}": (
-                    f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{scenario}"
+                f"{definitions.MainHazards.COASTAL_EROSION}": (
+                    f"{definitions.MainHazards.COASTAL_EROSION}_{scenario}"
                 )
             }
         )
 
     coastal_erosion_risk = _overlay_and_clean(
-        coastal_erosion_risk[Scenarios.CURRENT],
-        coastal_erosion_risk[Scenarios.FUTURE],
-        target_crs=BNG_CRS,
+        coastal_erosion_risk[definitions.Scenarios.CURRENT],
+        coastal_erosion_risk[definitions.Scenarios.FUTURE_2DEG],
+        target_crs=definitions.BNG_CRS,
     )
 
     # Check that both columns exist
-    current_col = f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.CURRENT}"
-    future_col = f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.FUTURE}"
+    current_col = (
+        f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.CURRENT}"
+    )
+    future_col = (
+        f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.FUTURE_2DEG}"
+    )
     if current_col not in coastal_erosion_risk.columns:
         coastal_erosion_risk[current_col] = 0
     if future_col not in coastal_erosion_risk.columns:
@@ -2166,23 +1966,28 @@ def _coastal_erosion_index(config: model_config.Config) -> None:
         num_na,
     )
 
-    coastal_erosion_risk = gpd.GeoDataFrame(coastal_erosion_risk, geometry=GEOMETRY_COL)
+    coastal_erosion_risk = gpd.GeoDataFrame(
+        coastal_erosion_risk,
+        geometry=definitions.GEOMETRY_COL
+    )
     coastal_erosion_risk = coastal_erosion_risk[
         [
-            f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.CURRENT}",
-            f"{MainHazardLikelihoodCols.COASTAL_EROSION}_{Scenarios.FUTURE}",
-            GEOMETRY_COL,
+            f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.MainHazards.COASTAL_EROSION}_{definitions.Scenarios.FUTURE_2DEG}",
+            definitions.GEOMETRY_COL,
         ]
     ]
 
     feature_range = (config.parameters.score_min, config.parameters.score_max)
     _validate_index(
-        coastal_erosion_risk, [MainHazardLikelihoodCols.COASTAL_EROSION], feature_range
+        coastal_erosion_risk,
+        [definitions.MainHazards.COASTAL_EROSION],
+        feature_range
     )
 
     _audit_index(
         coastal_erosion_risk,
-        [MainHazardLikelihoodCols.COASTAL_EROSION],
+        [definitions.MainHazards.COASTAL_EROSION],
         config.paths.coastal_erosion_audit,
         feature_range,
     )
@@ -2193,3 +1998,7 @@ def _coastal_erosion_index(config: model_config.Config) -> None:
     )
 
     LOG.info("Coastal erosion risk index calculation complete.")
+
+
+
+
