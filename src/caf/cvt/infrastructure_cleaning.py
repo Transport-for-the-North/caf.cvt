@@ -69,7 +69,7 @@ def clean_infrastructure(config: model_config.Config, boundary: gpd.GeoDataFrame
     )
 
     if any_transport_sites:
-        transport_sites = _clean_mastermap_sites(config, boundary)
+        transport_sites = config.infrastructure.other.clean_mastermap_sites(config, boundary)
     else:
         transport_sites = None
 
@@ -327,57 +327,6 @@ def _clean_rail(config: model_config.Config, rail_links: gpd.GeoDataFrame | None
         LOG.info("Finished cleaning rail data.")
 
 
-def _get_rail_links(
-    config: model_config.Config,
-    boundary: gpd.GeoDataFrame,
-) -> gpd.GeoDataFrame:
-    """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
-    rail_links = gpd.read_file(
-        f"zip://{config.paths.raw_input / config.infrastructure.rail.os_rail_links.zip_path}!"
-        f"{config.infrastructure.rail.os_rail_links.file_path}",
-        mask=boundary,
-        columns=[col.value for col in definitions.OSRailCols],
-    )
-    len_before_filter = len(rail_links)
-    rail_links = rail_links[
-        rail_links[definitions.OSRailCols.OPERATIONAL_STATUS]
-        == definitions.OSRailOperationalStatus.ACTIVE
-    ]
-    rail_links = rail_links.drop(columns=definitions.OSRailCols.OPERATIONAL_STATUS)
-    rail_links = rail_links[
-        rail_links[definitions.OSRailCols.TRACK_REPRESENTATION]
-        != definitions.OSRailTrackRepresentation.SIDING
-    ]
-    rail_links = rail_links[
-        ~rail_links[definitions.OSRailCols.DESCRIPTION].isin(
-            [
-                definitions.OSRailDescription.PRESERVED,
-                definitions.OSRailDescription.FUNICULAR,
-                definitions.OSRailDescription.MINERAL,
-                definitions.OSRailDescription.STATIC_MUSEUM,
-            ]
-        )
-    ]
-    rail_links = rail_links.drop_duplicates(
-        subset=[definitions.OSRailCols.ID, definitions.GEOMETRY_COL]
-    )
-    rail_links[definitions.OSRailCols.get_descriptive_cols()] = rail_links[
-        definitions.OSRailCols.get_descriptive_cols()
-    ].replace(0, definitions.NA_COL)
-    rail_links = rail_links.rename(columns={definitions.OSRailCols.ID: definitions.ID_COL})
-    rail_links = cleaning_funcs.validate_geometries(rail_links)
-    rail_links = cleaning_funcs.clip_to_boundary(rail_links, boundary)
-    filter_removed = len_before_filter - len(rail_links)
-    LOG.debug(
-        "OS Transport Network Rail links filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-
-    return rail_links
-
-
 def _clean_passenger_rail(config: model_config.Config, rail_links: gpd.GeoDataFrame) -> None:
     """Filter OS rail data to passenger rail network, then write to file."""
     len_before_filter = len(rail_links)
@@ -493,54 +442,6 @@ def _clean_other(  # noqa: C901
             LOG.info("Cleaning rapid transport network data...")
             _clean_rapid_transport_network(config, rail_links)
         LOG.info("Finished cleaning other infrastructure data.")
-
-
-def _clean_mastermap_sites(
-    config: model_config.Config, boundary: gpd.GeoDataFrame
-) -> gpd.GeoDataFrame:
-    """Read, clean and prepare mastermap sites data for further filtering."""
-    mm_sites = gpd.read_file(
-        f"zip://"
-        f"{config.paths.raw_input / config.infrastructure.other.mastermap_sites.zip_path}!"
-        f"{config.infrastructure.other.mastermap_sites.file_path.as_posix()}",
-        layer=definitions.MasterMapSiteCols.get_layer_name(),
-        mask=boundary,
-        columns=[col.value for col in definitions.MasterMapSiteCols],
-    )
-    len_before_filter = len(mm_sites)
-    mm_sites = mm_sites[
-        mm_sites[definitions.MasterMapSiteCols.FUNCTION_STATUS]
-        == definitions.MasterMapFunctionStatus.OPERATIONAL
-    ]
-    mm_sites = mm_sites.drop(columns=[definitions.MasterMapSiteCols.FUNCTION_STATUS])
-    transport_sites = mm_sites[
-        mm_sites[definitions.MasterMapSiteCols.FUNCTION_THEME].isin(
-            [
-                definitions.MasterMapFunctionTheme.RAIL_TRANSPORT,
-                definitions.MasterMapFunctionTheme.AIR_TRANSPORT,
-                definitions.MasterMapFunctionTheme.ROAD_TRANSPORT,
-                definitions.MasterMapFunctionTheme.WATER_TRANSPORT,
-            ]
-        )
-    ]
-    transport_sites = transport_sites.drop_duplicates(
-        subset=[definitions.MasterMapSiteCols.ID, definitions.GEOMETRY_COL]
-    )
-    transport_sites = transport_sites.rename(
-        columns={definitions.MasterMapSiteCols.ID: definitions.ID_COL}
-    )
-    transport_sites[definitions.MasterMapSiteCols.get_descriptive_cols()] = transport_sites[
-        definitions.MasterMapSiteCols.get_descriptive_cols()
-    ].fillna(definitions.NA_COL)
-    transport_sites = cleaning_funcs.validate_geometries(transport_sites)
-    filter_removed = len_before_filter - len(transport_sites)
-    LOG.debug(
-        "OS MasterMap sites filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    return transport_sites
 
 
 def _clean_airports(config: model_config.Config, transport_sites: gpd.GeoDataFrame) -> None:

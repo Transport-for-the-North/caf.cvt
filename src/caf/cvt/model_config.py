@@ -1,6 +1,7 @@
 """Module for setting up the model configuration."""
 
 import dataclasses
+import logging
 import pathlib
 import zipfile
 from typing import ClassVar, Self, cast
@@ -30,6 +31,7 @@ from caf.cvt.definitions import (
     StormCols,
 )
 
+LOG = logging.getLogger(__name__)
 ### CONFIG SET UP
 
 
@@ -567,7 +569,7 @@ class Road(ctk.BaseConfig):
             os_road,
             intermediate_path,
         )
-        return od_road
+        return os_road
 
 
 @dataclasses.dataclass
@@ -604,6 +606,56 @@ class Rail(ctk.BaseConfig):
     os_rail_links: ZipFileEntry
     model_rail_links: RailModelShapeFile | None = None
 
+    def _get_rail_links(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame,
+    ) -> gpd.GeoDataFrame:
+        """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
+        rail_links = gpd.read_file(
+            self.os_rail_links.path(raw_input),
+            mask=boundary,
+            columns=[col.value for col in definitions.OSRailCols],
+        )
+        len_before_filter = len(rail_links)
+        rail_links = rail_links[
+            rail_links[definitions.OSRailCols.OPERATIONAL_STATUS]
+            == definitions.OSRailOperationalStatus.ACTIVE
+        ]
+        rail_links = rail_links.drop(columns=definitions.OSRailCols.OPERATIONAL_STATUS)
+        rail_links = rail_links[
+            rail_links[definitions.OSRailCols.TRACK_REPRESENTATION]
+            != definitions.OSRailTrackRepresentation.SIDING
+        ]
+        rail_links = rail_links[
+            ~rail_links[definitions.OSRailCols.DESCRIPTION].isin(
+                [
+                    definitions.OSRailDescription.PRESERVED,
+                    definitions.OSRailDescription.FUNICULAR,
+                    definitions.OSRailDescription.MINERAL,
+                    definitions.OSRailDescription.STATIC_MUSEUM,
+                ]
+            )
+        ]
+        rail_links = rail_links.drop_duplicates(
+            subset=[definitions.OSRailCols.ID, definitions.GEOMETRY_COL]
+        )
+        rail_links[definitions.OSRailCols.get_descriptive_cols()] = rail_links[
+            definitions.OSRailCols.get_descriptive_cols()
+        ].replace(0, definitions.NA_COL)
+        rail_links = rail_links.rename(columns={definitions.OSRailCols.ID: definitions.ID_COL})
+        rail_links = cleaning_funcs.validate_geometries(rail_links)
+        rail_links = cleaning_funcs.clip_to_boundary(rail_links, boundary)
+        filter_removed = len_before_filter - len(rail_links)
+        LOG.debug(
+            "OS Transport Network Rail links filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+
+        return rail_links
+
 
 class Other(ctk.BaseConfig):
     """Configuration for other infrastructure data.
@@ -621,6 +673,96 @@ class Other(ctk.BaseConfig):
     bus_stops: pathlib.Path
     ncn_sustrans: pathlib.Path
     mastermap_sites: ZipFileEntry
+
+    def clean_mastermap_sites(
+        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame
+    ) -> gpd.GeoDataFrame:
+        """Read, clean and prepare mastermap sites data for further filtering."""
+        mm_sites = gpd.read_file(
+            self.mastermap_sites.path(raw_input),
+            layer=definitions.MasterMapSiteCols.get_layer_name(),
+            mask=boundary,
+            columns=[col.value for col in definitions.MasterMapSiteCols],
+        )
+        len_before_filter = len(mm_sites)
+        mm_sites = mm_sites[
+            mm_sites[definitions.MasterMapSiteCols.FUNCTION_STATUS]
+            == definitions.MasterMapFunctionStatus.OPERATIONAL
+        ]
+        mm_sites = mm_sites.drop(columns=[definitions.MasterMapSiteCols.FUNCTION_STATUS])
+        transport_sites = mm_sites[
+            mm_sites[definitions.MasterMapSiteCols.FUNCTION_THEME].isin(
+                [
+                    definitions.MasterMapFunctionTheme.RAIL_TRANSPORT,
+                    definitions.MasterMapFunctionTheme.AIR_TRANSPORT,
+                    definitions.MasterMapFunctionTheme.ROAD_TRANSPORT,
+                    definitions.MasterMapFunctionTheme.WATER_TRANSPORT,
+                ]
+            )
+        ]
+        transport_sites = transport_sites.drop_duplicates(
+            subset=[definitions.MasterMapSiteCols.ID, definitions.GEOMETRY_COL]
+        )
+        transport_sites = transport_sites.rename(
+            columns={definitions.MasterMapSiteCols.ID: definitions.ID_COL}
+        )
+        transport_sites[definitions.MasterMapSiteCols.get_descriptive_cols()] = (
+            transport_sites[definitions.MasterMapSiteCols.get_descriptive_cols()].fillna(
+                definitions.NA_COL
+            )
+        )
+        transport_sites = cleaning_funcs.validate_geometries(transport_sites)
+        filter_removed = len_before_filter - len(transport_sites)
+        LOG.debug(
+            "OS MasterMap sites filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        return transport_sites
+
+    def load_bustops(
+        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
+    ) -> pd.DataFrame:
+        naptan = pd.read_csv(
+            raw_input / self.bus_stops,
+            usecols=[col.value for col in definitions.NaPTANCols],
+        )
+        return infrastructure_cleaning._clean_bus_stops(boundary, naptan, output_path)
+
+    def _clean_national_cycle_network(
+        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
+    ) -> None:
+        """Read and clean National Cycle Network data, then write to file."""
+        ncn = gpd.read_file(
+            raw_input / self.ncn_sustrans,
+            mask=boundary,
+            columns=[col.value for col in definitions.NationalCycleNetworkCols],
+        )
+        len_before_filter = len(ncn)
+        ncn = ncn.drop_duplicates(
+            subset=[definitions.NationalCycleNetworkCols.ID, definitions.GEOMETRY_COL]
+        )
+        ncn_cols_replace = [
+            col.value
+            for col in definitions.NationalCycleNetworkCols
+            if col != definitions.NationalCycleNetworkCols.ID
+        ]
+        ncn[ncn_cols_replace] = ncn[ncn_cols_replace].replace(0, definitions.NA_COL)
+        ncn = ncn.rename(columns=definitions.NationalCycleNetworkCols.rename_map())
+        ncn = cleaning_funcs.validate_geometries(ncn)
+        ncn = cleaning_funcs.clip_to_boundary(ncn, boundary)
+        filter_removed = len_before_filter - len(ncn)
+        LOG.debug(
+            "National Cycle Network filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            ncn,
+            output_path,
+        )
 
 
 class InfrastructureConfig(ctk.BaseConfig):
@@ -1522,3 +1664,75 @@ class Config(ctk.BaseConfig):
     structure_vulnerability: StructureVulnerabilityConfig
     weights: WeightConfig
     constants: ConstantConfig
+
+    def __post_init__(self) -> None:
+        """Set internal only parameters."""
+        self._boundary_cache: gpd.GeoDataFrame | None = None
+        """The boundary to use for climate analysis."""
+
+    def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
+        """Get the boundary for the analysis area.
+
+        If the boundary is cached the, this will be returned, rather than
+        load from a file.
+
+        Parameters
+        ----------
+        low_memory, optional
+            If False (Default) the boundary is cached which can be returned if
+            loaded in again. Otherwise the boundary is not cached and the cache is cleared.
+
+        Returns
+        -------
+            gpd.GeoDataFrame: The boundary of the analysis area.
+        """
+        if self._boundary_cache is None:
+            boundary = self._read_boundary()
+            if not low_memory:
+                self._boundary_cache = boundary
+            return boundary
+        if low_memory:
+            temp = self._boundary_cache.copy()
+            self._boundary_cache = None
+            return temp
+        return self._boundary_cache
+
+    def _read_boundary(self) -> gpd.GeoDataFrame:
+        """
+        Get the boundary to use for clipping and filtering datasets based on the config.
+
+        Validate the boundary inputs in the config and reads the appropriate boundary file, which
+        can either be a bespoke boundary, an STB boundary, or a CA boundary.
+
+        Returns
+        -------
+        gpd.GeoDataFrame
+            The boundary GeoDataFrame to use for clipping and filtering datasets.
+        """
+        if self.other_input.boundary_path is not None and self.other_input.boundary_path != "":
+            LOG.info("Using specific boundary file: %s", self.other_input.boundary_path)
+            return gpd.read_file(self.paths.raw_input / self.other_input.boundary_path)
+
+        if self.parameters.stb is not None:
+            LOG.info("Using boundary for STB: %s", self.parameters.stb)
+            stb_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.stb_path)
+            stb_boundary = stb_boundaries[stb_boundaries["stb_name"] == self.parameters.stb]
+            stb_boundary = stb_boundary[["stb_name", definitions.GEOMETRY_COL]]
+            if stb_boundary.empty:
+                raise ValueError(f"No boundary found for STB: '{self.parameters.stb}'")
+            return stb_boundary
+
+        if self.parameters.ca is not None:
+            LOG.info("Using boundary for CA: %s", self.parameters.ca)
+            ca_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.ca_path)
+            ca_boundary = ca_boundaries[ca_boundaries["CAUTH25NM"] == self.parameters.ca]
+            ca_boundary = ca_boundary[["CAUTH25NM", definitions.GEOMETRY_COL]]
+            if ca_boundary.empty:
+                raise ValueError(f"No boundary found for CA: '{self.parameters.ca}'")
+            return ca_boundary
+
+        raise ValueError(
+            "No valid boundary specified in config. "
+            "You must provide one of: "
+            "`boundary_path`, `stb`, or `ca`."
+        )
