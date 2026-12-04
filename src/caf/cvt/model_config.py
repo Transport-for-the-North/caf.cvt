@@ -1,19 +1,16 @@
 """Module for setting up the model configuration."""
 
-import dataclasses
 import logging
 import pathlib
-import zipfile
 from typing import ClassVar, Self, cast
 
 import caf.toolkit as ctk
 import geopandas as gpd
-import pandas as pd
 import pydantic
 
-from caf.cvt import cleaning_funcs, definitions, infrastructure_cleaning
+from caf.cvt import definitions
+from caf.cvt import infrastructure as infrastructure_
 from caf.cvt.definitions import (
-    BNG_CRS,
     AssetTypes,
     DroughtCols,
     ExtremeColdCols,
@@ -23,7 +20,6 @@ from caf.cvt.definitions import (
     FloodingTypes,
     GroundStabilityLikelihoodCols,
     MainHazardLikelihoodCols,
-    ModelRailCols,
     OSRailStructure,
     OSRoadStructure,
     RiskColumn,
@@ -33,62 +29,6 @@ from caf.cvt.definitions import (
 
 LOG = logging.getLogger(__name__)
 ### CONFIG SET UP
-
-
-class ZipFileEntry(ctk.BaseConfig):
-    """Configuration for a file within a zip archive.
-
-    Attributes
-    ----------
-    zip_path : pathlib.Path
-        Path to the zip file.
-    file_path : pathlib.Path
-        Path within the zip file.
-    """
-
-    zip_path: pathlib.Path
-    file_path: pathlib.Path
-
-    def path(self, root: pathlib.Path | None = None) -> str:
-        if root is not None:
-            path = root / self.zip_path
-        else:
-            path = self.zip_path
-        return f"zip://{path}!{self.file_path.as_posix()}"
-
-
-class NestedZipFileEntry(ctk.BaseConfig):
-    """Configuration for a nested zip file entry.
-
-    Attributes
-    ----------
-    outer_zip_path : pathlib.Path
-        Path to the outer zip file.
-    inner_zip_path : pathlib.Path
-        Path to the inner zip file within the outer zip.
-    file_path : pathlib.Path
-        Path to the file within the inner zip file.
-    """
-
-    outer_zip_path: pathlib.Path
-    inner_zip_path: pathlib.Path
-    file_path: pathlib.Path
-
-    def read_csv(self, root: pathlib.Path, **kwargs) -> pd.DataFrame:
-        if root is None:
-            path = root / self.outer_zip_path
-        else:
-            path = self.outer_zip_path
-        with (
-            zipfile.ZipFile(path) as outer,
-            outer.open(self.inner_zip_path.as_posix()) as inner_zip_bytes,
-            zipfile.ZipFile(inner_zip_bytes) as inner,
-            inner.open(self.file_path.as_posix()) as csv_file,
-        ):
-            return pd.read_csv(
-                csv_file,
-                **kwargs,
-            )
 
 
 # -------------------------
@@ -471,318 +411,6 @@ class OtherInput(ctk.BaseConfig):
         return v
 
 
-class ModelRoadsEntry(ctk.BaseConfig):
-    """Configuration for the transport model road network data.
-
-    Attributes
-    ----------
-    nodes: pathlib.Path
-        Path to the nodes CSV file.
-    links: pathlib.Path
-        Path to the links CSV file.
-    shaped_links: pathlib.Path
-        Path to the shaped links shapefile.
-    """
-
-    nodes: pathlib.Path
-    links: pathlib.Path
-    shaped_links: pathlib.Path
-
-
-class Road(ctk.BaseConfig):
-    """Configuration for road infrastructure data.
-
-    Attributes
-    ----------
-    os_road : ZipFileEntry
-        Configuration for the OS road zip file entry.
-    os_road_lookup: NestedZipFileEntry
-        Configuration for the nested OS road lookup zip file entry.
-    mm_highways: ZipFileEntry
-        Configuration for the MasterMap Highways Network zip file entry.
-    noham: NoHAMEntry
-        Configuration for the NoHAM road network data.
-    model_roads: ModelRoadsEntry
-        Configuration for the transport model road network data.
-    """
-
-    os_road: ZipFileEntry
-    os_road_lookup: NestedZipFileEntry
-    mm_highways: ZipFileEntry
-    noham: pathlib.Path
-    model_roads: ModelRoadsEntry
-
-    def _clean_os_roads(
-        self,
-        raw_input: pathlib.Path,
-        boundary: gpd.GeoDataFrame,
-        intermediate_path: pathlib.Path,
-    ) -> None:
-        """Read and clean OS Open Roads dataset, then write to file."""
-        # config.paths.os_road_model_input
-        os_road = gpd.read_file(
-            self.os_road.path(raw_input),
-            mask=boundary,
-            columns=[col.value for col in definitions.OSRoadCols],
-            layer=definitions.OSRoadCols.get_layer_name(),
-        )
-        os_road = infrastructure_cleaning._populate_os_road_structure(
-            os_road,
-            gpd.read_file(
-                self.mm_highways.path(raw_input),
-                columns=[
-                    definitions.MasterMapHighwaysCols.ID,
-                    definitions.MasterMapHighwaysCols.ROAD_STRUCTURE,
-                    definitions.MasterMapHighwaysCols.START_GRADE_SEPARATION,
-                    definitions.MasterMapHighwaysCols.END_GRADE_SEPARATION,
-                ],
-                layer=definitions.MasterMapHighwaysCols.get_layer_name(),
-                ignore_geometry=True,
-            ),
-            self.os_road_lookup.read_csv(
-                raw_input,
-                {
-                    "usecols": [
-                        definitions.OSRoadLookupCols.MASTERMAP_ID,
-                        definitions.OSRoadLookupCols.OS_OPEN_ROADS_ID,
-                    ]
-                },
-            ),
-        )
-
-        len_before_filter = len(os_road)
-        os_road = os_road.drop_duplicates(
-            subset=[definitions.OSRoadCols.ID, definitions.GEOMETRY_COL]
-        )
-        os_road = os_road.rename(columns={definitions.OSRoadCols.ID: definitions.ID_COL})
-        os_road = os_road.replace(0, definitions.NA_COL)
-        os_road = cleaning_funcs.validate_geometries(os_road)
-        os_road = cleaning_funcs.clip_to_boundary(os_road, boundary)
-        filter_removed = len_before_filter - len(os_road)
-        LOG.debug(
-            "OS roads filtered - %s of %s (%.1f percent) rows removed",
-            filter_removed,
-            len_before_filter,
-            (filter_removed / len_before_filter) * 100,
-        )
-        cleaning_funcs.write_to_file(
-            os_road,
-            intermediate_path,
-        )
-        return os_road
-
-
-@dataclasses.dataclass
-class RailModelShapeFile:
-    path: pydantic.FilePath
-    a_col: str = "A"
-    b_col: str = "B"
-    cost_col: str = "DISTANCE"
-
-    def load(self, boundary: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
-        """Load the rail model links shapefile"""
-        data = gpd.read_file(self.path, mask=boundary)[
-            [self.a_col, self.b_col, self.cost_col, "geometry"]
-        ]
-        data = data.to_crs(BNG_CRS).rename(
-            columns={
-                self.a_col: ModelRailCols.A_NODE,
-                self.b_col: ModelRailCols.B_NODE,
-                self.cost_col: ModelRailCols.COST,
-            }
-        )
-        return data.set_index([ModelRailCols.A_NODE, ModelRailCols.B_NODE])
-
-
-class Rail(ctk.BaseConfig):
-    """Configuration for rail infrastructure data.
-
-    Attributes
-    ----------
-    rail_links : ZipFileEntry
-        Configuration for the rail links zip file entry.
-    """
-
-    os_rail_links: ZipFileEntry
-    model_rail_links: RailModelShapeFile | None = None
-
-    def _get_rail_links(
-        self,
-        raw_input: pathlib.Path,
-        boundary: gpd.GeoDataFrame,
-    ) -> gpd.GeoDataFrame:
-        """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
-        rail_links = gpd.read_file(
-            self.os_rail_links.path(raw_input),
-            mask=boundary,
-            columns=[col.value for col in definitions.OSRailCols],
-        )
-        len_before_filter = len(rail_links)
-        rail_links = rail_links[
-            rail_links[definitions.OSRailCols.OPERATIONAL_STATUS]
-            == definitions.OSRailOperationalStatus.ACTIVE
-        ]
-        rail_links = rail_links.drop(columns=definitions.OSRailCols.OPERATIONAL_STATUS)
-        rail_links = rail_links[
-            rail_links[definitions.OSRailCols.TRACK_REPRESENTATION]
-            != definitions.OSRailTrackRepresentation.SIDING
-        ]
-        rail_links = rail_links[
-            ~rail_links[definitions.OSRailCols.DESCRIPTION].isin(
-                [
-                    definitions.OSRailDescription.PRESERVED,
-                    definitions.OSRailDescription.FUNICULAR,
-                    definitions.OSRailDescription.MINERAL,
-                    definitions.OSRailDescription.STATIC_MUSEUM,
-                ]
-            )
-        ]
-        rail_links = rail_links.drop_duplicates(
-            subset=[definitions.OSRailCols.ID, definitions.GEOMETRY_COL]
-        )
-        rail_links[definitions.OSRailCols.get_descriptive_cols()] = rail_links[
-            definitions.OSRailCols.get_descriptive_cols()
-        ].replace(0, definitions.NA_COL)
-        rail_links = rail_links.rename(columns={definitions.OSRailCols.ID: definitions.ID_COL})
-        rail_links = cleaning_funcs.validate_geometries(rail_links)
-        rail_links = cleaning_funcs.clip_to_boundary(rail_links, boundary)
-        filter_removed = len_before_filter - len(rail_links)
-        LOG.debug(
-            "OS Transport Network Rail links filtered - %s of %s (%.1f percent) rows removed",
-            filter_removed,
-            len_before_filter,
-            (filter_removed / len_before_filter) * 100,
-        )
-
-        return rail_links
-
-
-class Other(ctk.BaseConfig):
-    """Configuration for other infrastructure data.
-
-    Attributes
-    ----------
-    bus_stops : pathlib.Path
-        Path to the bus stops data.
-    ncn_sustrans : pathlib.Path
-        Path to the NCN Sustrans data.
-    mastermap_sites: ZipFileEntry
-        Configuration for the MasterMap Sites zip file entry.
-    """
-
-    bus_stops: pathlib.Path
-    ncn_sustrans: pathlib.Path
-    mastermap_sites: ZipFileEntry
-
-    def clean_mastermap_sites(
-        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame
-    ) -> gpd.GeoDataFrame:
-        """Read, clean and prepare mastermap sites data for further filtering."""
-        mm_sites = gpd.read_file(
-            self.mastermap_sites.path(raw_input),
-            layer=definitions.MasterMapSiteCols.get_layer_name(),
-            mask=boundary,
-            columns=[col.value for col in definitions.MasterMapSiteCols],
-        )
-        len_before_filter = len(mm_sites)
-        mm_sites = mm_sites[
-            mm_sites[definitions.MasterMapSiteCols.FUNCTION_STATUS]
-            == definitions.MasterMapFunctionStatus.OPERATIONAL
-        ]
-        mm_sites = mm_sites.drop(columns=[definitions.MasterMapSiteCols.FUNCTION_STATUS])
-        transport_sites = mm_sites[
-            mm_sites[definitions.MasterMapSiteCols.FUNCTION_THEME].isin(
-                [
-                    definitions.MasterMapFunctionTheme.RAIL_TRANSPORT,
-                    definitions.MasterMapFunctionTheme.AIR_TRANSPORT,
-                    definitions.MasterMapFunctionTheme.ROAD_TRANSPORT,
-                    definitions.MasterMapFunctionTheme.WATER_TRANSPORT,
-                ]
-            )
-        ]
-        transport_sites = transport_sites.drop_duplicates(
-            subset=[definitions.MasterMapSiteCols.ID, definitions.GEOMETRY_COL]
-        )
-        transport_sites = transport_sites.rename(
-            columns={definitions.MasterMapSiteCols.ID: definitions.ID_COL}
-        )
-        transport_sites[definitions.MasterMapSiteCols.get_descriptive_cols()] = (
-            transport_sites[definitions.MasterMapSiteCols.get_descriptive_cols()].fillna(
-                definitions.NA_COL
-            )
-        )
-        transport_sites = cleaning_funcs.validate_geometries(transport_sites)
-        filter_removed = len_before_filter - len(transport_sites)
-        LOG.debug(
-            "OS MasterMap sites filtered - %s of %s (%.1f percent) rows removed",
-            filter_removed,
-            len_before_filter,
-            (filter_removed / len_before_filter) * 100,
-        )
-        return transport_sites
-
-    def load_bustops(
-        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
-    ) -> pd.DataFrame:
-        naptan = pd.read_csv(
-            raw_input / self.bus_stops,
-            usecols=[col.value for col in definitions.NaPTANCols],
-        )
-        return infrastructure_cleaning._clean_bus_stops(boundary, naptan, output_path)
-
-    def _clean_national_cycle_network(
-        self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
-    ) -> None:
-        """Read and clean National Cycle Network data, then write to file."""
-        ncn = gpd.read_file(
-            raw_input / self.ncn_sustrans,
-            mask=boundary,
-            columns=[col.value for col in definitions.NationalCycleNetworkCols],
-        )
-        len_before_filter = len(ncn)
-        ncn = ncn.drop_duplicates(
-            subset=[definitions.NationalCycleNetworkCols.ID, definitions.GEOMETRY_COL]
-        )
-        ncn_cols_replace = [
-            col.value
-            for col in definitions.NationalCycleNetworkCols
-            if col != definitions.NationalCycleNetworkCols.ID
-        ]
-        ncn[ncn_cols_replace] = ncn[ncn_cols_replace].replace(0, definitions.NA_COL)
-        ncn = ncn.rename(columns=definitions.NationalCycleNetworkCols.rename_map())
-        ncn = cleaning_funcs.validate_geometries(ncn)
-        ncn = cleaning_funcs.clip_to_boundary(ncn, boundary)
-        filter_removed = len_before_filter - len(ncn)
-        LOG.debug(
-            "National Cycle Network filtered - %s of %s (%.1f percent) rows removed",
-            filter_removed,
-            len_before_filter,
-            (filter_removed / len_before_filter) * 100,
-        )
-        cleaning_funcs.write_to_file(
-            ncn,
-            output_path,
-        )
-
-
-class InfrastructureConfig(ctk.BaseConfig):
-    """Configuration for infrastructure data.
-
-    Attributes
-    ----------
-    road : Road
-        Configuration for road infrastructure data.
-    rail : Rail
-        Configuration for rail infrastructure data.
-    other : Other
-        Configuration for other infrastructure data.
-    """
-
-    road: Road
-    rail: Rail
-    other: Other
-
-
 class ExtremeWeather(ctk.BaseConfig):
     """Configuration for extreme weather data.
 
@@ -868,7 +496,7 @@ class GeoSureEntry(ctk.BaseConfig):
        Configuration for the premium GeoSure entry.
     """
 
-    open: ZipFileEntry
+    open: definitions.ZipFileEntry
     premium: PremiumGeoSureEntry
 
 
@@ -925,7 +553,7 @@ class HazardsConfig(ctk.BaseConfig):
         Configuration for ground stability data.
     """
 
-    coastal_erosion: ZipFileEntry
+    coastal_erosion: definitions.ZipFileEntry
     extreme_weather: ExtremeWeather
     flooding: Flooding
     ground_stability: GroundStability
@@ -1657,7 +1285,7 @@ class Config(ctk.BaseConfig):
     parameters: ParameterConfig
     paths: PathConfig
     other_input: OtherInput
-    infrastructure: InfrastructureConfig
+    infrastructure: infrastructure_.InfrastructureConfig
     hazards: HazardsConfig
     demand: DemandConfig
     asset_hazard_weighting: AssetHazardWeightingConfig | None = None
@@ -1665,10 +1293,12 @@ class Config(ctk.BaseConfig):
     weights: WeightConfig
     constants: ConstantConfig
 
-    def __post_init__(self) -> None:
+    @pydantic.model_validator(mode="after")
+    def _set_boundary_cache(self) -> Self:
         """Set internal only parameters."""
         self._boundary_cache: gpd.GeoDataFrame | None = None
         """The boundary to use for climate analysis."""
+        return self
 
     def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
         """Get the boundary for the analysis area.
