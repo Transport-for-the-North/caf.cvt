@@ -85,13 +85,84 @@ class ExtremeWeatherSubHazards(RiskColumn):
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a given extreme weather subhazard column."""
-        cmap_mapping = {
+        return {
             ExtremeWeatherSubHazards.EXTREME_HEAT: ColourMaps.REDS,
             ExtremeWeatherSubHazards.EXTREME_COLD: ColourMaps.BLUES,
             ExtremeWeatherSubHazards.DROUGHT: ColourMaps.ORANGES,
             ExtremeWeatherSubHazards.STORM: ColourMaps.BLUES,
-        }
-        return cmap_mapping[self]
+        }[self]
+
+    # TODO (DJ): Update thresholds based on more rigorous evidence / testing
+    # Consider less arbitrary thresholds, use exceedance above an impact threshold?
+    # Consult DARe transport specific thresholds
+    def get_thresholds(self) -> dict[ClimateExposureTypes, dict[int, float]]:
+        """Return the thresholds for the given extreme weather subhazard."""
+        return {
+            ExtremeWeatherSubHazards.EXTREME_HEAT: {
+                ClimateExposureTypes.INTENSITY: {
+                    1: 0.0,
+                    2: 24.0,
+                    3: 26.0,
+                    4: 28.0,
+                    5: 30.0
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0,
+                    2: 1.0,
+                    3: 2.0,
+                    4: 4.0,
+                    5: 8.0
+                }
+            },
+            ExtremeWeatherSubHazards.EXTREME_COLD: {
+                ClimateExposureTypes.INTENSITY: {
+                    1: 2.0, # Intensity ranges from -1.58 to -3.73 for current climate
+                    2: 1.0, # 0.8 to -2.7 for 2 degree climate
+                    3: 0.0, # 1.0 to -1.5 for 4 degree climate
+                    4: -1.0,
+                    5: -2.0
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0, # Varies from 3.6 to 10.1 in current climate
+                    2: 1.0, # 0.6 to 4.5 in 2 degree climate
+                    3: 2.0, # 0.46 to 3.05 in 4 degree climate
+                    4: 4.0,
+                    5: 8.0
+                }
+            },
+            ExtremeWeatherSubHazards.DROUGHT: { # PLACEHOLDER
+                ClimateExposureTypes.INTENSITY: {
+                    1: 2.0,
+                    2: 1.0,
+                    3: 0.0,
+                    4: -1.0,
+                    5: -2.0
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0,
+                    2: 1.0,
+                    3: 2.0,
+                    4: 4.0,
+                    5: 8.0
+                }
+            },
+            ExtremeWeatherSubHazards.STORM: { # PLACEHOLDER
+                ClimateExposureTypes.INTENSITY: {
+                    1: 2.0,
+                    2: 1.0,
+                    3: 0.0,
+                    4: -1.0,
+                    5: -2.0
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0,
+                    2: 1.0,
+                    3: 2.0,
+                    4: 4.0,
+                    5: 8.0
+                }
+            },
+        }[self]
 
 
 class FloodingSubHazards(RiskColumn):
@@ -202,17 +273,45 @@ class ExtremeHeatSubHazards(RiskColumn):
         """Return extreme heat colourmap."""
         return ColourMaps.REDS
 
+    def get_weight(self) -> float:
+        """Return the weights for extreme heat subhazard layers."""
+        return {
+            ExtremeHeatSubHazards.HOT_DAY: 1.0,
+            ExtremeHeatSubHazards.EXTREME_DAY: 2.0,
+        }[self]
+
+
+    def get_frequency_threshold(self) -> int:
+        """Return the frequency threshold for an extreme heat subhazard."""
+        return {
+            ExtremeHeatSubHazards.HOT_DAY: 30,
+            ExtremeHeatSubHazards.EXTREME_DAY: 35,
+        }[self]
+
 
 class ExtremeColdSubHazards(RiskColumn):
     """Column definitions for extreme cold subhazard layers."""
 
-    MIN_TEMP_WINTER = "min_temp_winter"
-    FROST_DAYS = "frost_days"
-    ICING_DAYS = "icing_days"
+    FROST_DAY = "frost_day"
+    ICING_DAY = "icing_day"
 
     def get_cmap(self) -> ColourMaps:
         """Return extreme cold colourmap."""
         return ColourMaps.BLUES
+
+    def get_weight(self) -> float:
+        """Return the weights for extreme cold subhazard layers."""
+        return {
+            ExtremeColdSubHazards.FROST_DAY: 1.0,
+            ExtremeColdSubHazards.ICING_DAY: 2.0,
+        }[self]
+
+    def get_frequency_threshold(self) -> int:
+        """Return the frequency threshold for an extreme cold subhazard."""
+        return {
+            ExtremeColdSubHazards.FROST_DAY: 0,
+            ExtremeColdSubHazards.ICING_DAY: 0,
+        }[self]
 
 
 class DroughtSubHazards(RiskColumn):

@@ -108,6 +108,7 @@ def _intersect_infrastructure_hazard_likelihood(
     then calculate hazard likelihood score as the max value of the intersection. Return merged
     GeoDataFrame with hazard score columns added.
     """
+    # TODO (DJ): Handle links that don't intersect with any hazard layers, take nearest value?
     infrastructure_with_likelihood = infrastructure_data.copy()
 
     for hazard_name, hazard_data in hazards_dict.items():
