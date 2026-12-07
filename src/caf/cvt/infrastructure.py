@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import pathlib
+import pathlib  # noqa: TC003 # used in pydantic class definitions
 
 import caf.toolkit as ctk
 import geopandas as gpd
 import pandas as pd
-import pydantic
+import pydantic  # noqa: TC002 # used in pydantic class definitions
 
 from caf.cvt import cleaning_funcs, definitions
 
@@ -79,14 +79,27 @@ class Road(ctk.BaseConfig):
     noham: pathlib.Path
     model_roads: ModelRoadsEntry
 
-    def _clean_os_roads(
+    def os_road_links(
         self,
         raw_input: pathlib.Path,
         boundary: gpd.GeoDataFrame,
         intermediate_path: pathlib.Path,
-    ) -> None:
-        """Read and clean OS Open Roads dataset, then write to file."""
-        # config.paths.os_road_model_input
+    ) -> gpd.GeoDataFrame:
+        """Read and clean OS Open Roads dataset, then write to file.
+
+        Parameters
+        ----------
+        raw_input
+            Root file path for the inputs.
+        boundary
+            Boundary of climate change analysis. links outside of boundary will be discarded.
+        intermediate_path
+            Path to output clean model roads as an intermediate output.
+
+        Returns
+        -------
+            OS Road Link data.
+        """
         os_road = gpd.read_file(
             self.os_road.path(raw_input),
             mask=boundary,
@@ -108,12 +121,10 @@ class Road(ctk.BaseConfig):
             ),
             self.os_road_lookup.read_csv(
                 raw_input,
-                {
-                    "usecols": [
-                        definitions.OSRoadLookupCols.MASTERMAP_ID,
-                        definitions.OSRoadLookupCols.OS_OPEN_ROADS_ID,
-                    ]
-                },
+                usecols=[
+                    definitions.OSRoadLookupCols.MASTERMAP_ID,
+                    definitions.OSRoadLookupCols.OS_OPEN_ROADS_ID,
+                ],
             ),
         )
 
@@ -138,14 +149,32 @@ class Road(ctk.BaseConfig):
         )
         return os_road
 
-    def _clean_noham_roads(
+    def noham_road_links(
         self,
         raw_input: pathlib.Path,
         boundary: gpd.GeoDataFrame,
         intermediate_path: pathlib.Path,
         road_id_threshold: int,
-    ) -> None:
-        """Read and clean NoHAM network dataset, then write to file."""
+    ) -> gpd.GeoDataFrame:
+        """Read and clean NoHAM network dataset, then write to file.
+
+        Parameters
+        ----------
+        raw_input
+            Root file path for the inputs.
+        boundary
+            Boundary of climate change analysis. links outside of boundary will be discarded.
+        intermediate_path
+            Path to output clean model roads as an intermediate output.
+        road_id_threshold
+            Threshold Id for nodes on links. Filter out values below threshold.
+            This is used to remove zone connectors, this will need to be reviewed
+            if adapted to an updated model.
+
+        Returns
+        -------
+            Noham model links.
+        """
         noham_network = gpd.read_file(
             raw_input / self.noham,
             mask=boundary,
@@ -185,12 +214,24 @@ class Road(ctk.BaseConfig):
         )
         return noham_network_clipped
 
-    def _clean_model_roads(
+    def model_road_links(
         self,
         boundary: gpd.GeoDataFrame,
         intermediate_path: pathlib.Path,
-    ) -> None:
-        """Read and clean transport model road network dataset, then write to file."""
+    ) -> gpd.GeoDataFrame:
+        """Read and clean transport model road network dataset, then write to file.
+
+        Parameters
+        ----------
+        boundary
+            Boundary of climate change analysis. links outside of boundary will be discarded.
+        intermediate_path
+            Path to output clean model roads as an intermediate output.
+
+        Returns
+        -------
+            Model road link data.
+        """
         nodes = pd.read_csv(self.model_roads.nodes)
         zone_nodes = nodes.loc[nodes["is_zone"] == 1, "id"]
 
@@ -228,7 +269,8 @@ class Road(ctk.BaseConfig):
             shaped_links[col] = round(shaped_links[col].astype(float), 0)
 
         # Join shaped links to links using coordinates
-        # This link key assumes (X1, Y1) -> (X2, Y2) is stored the same direction in both datasets
+        # This link key assumes (X1, Y1) -> (X2, Y2)
+        # is stored the same direction in both datasets.
         # If the link key was defined differently,
         # there will be NaNs after the merge for unmatched links.
         model_roads = links[["link_id", *coord_cols]].merge(
@@ -268,17 +310,30 @@ class Road(ctk.BaseConfig):
 
 @dataclasses.dataclass
 class RailModelShapeFile:
+    """Input definition for the rail model shapefile."""
+
     path: pydantic.FilePath
     a_col: str = "A"
     b_col: str = "B"
     cost_col: str = "DISTANCE"
 
     def load(self, boundary: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
-        """Load the rail model links shapefile"""
+        """Load the rail model links shapefile.
+
+        Parameters
+        ----------
+        boundary:
+            boundary for climate analysis.
+            Links outside of boundary will be discarded.
+
+        Returns
+        -------
+        Rail model link data.
+        """
         data = gpd.read_file(self.path, mask=boundary)[
             [self.a_col, self.b_col, self.cost_col, "geometry"]
         ]
-        data = data.to_crs(BNG_CRS).rename(
+        data = data.to_crs(definitions.BNG_CRS).rename(
             columns={
                 self.a_col: definitions.ModelRailCols.A_NODE,
                 self.b_col: definitions.ModelRailCols.B_NODE,
@@ -306,7 +361,7 @@ class Rail(ctk.BaseConfig):
         self,
         raw_input: pathlib.Path,
         boundary: gpd.GeoDataFrame,
-    ) -> gpd.GeoDataFrame:
+    ) -> RailLinks:
         """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
         rail_links = gpd.read_file(
             self.os_rail_links.path(raw_input),
@@ -350,7 +405,7 @@ class Rail(ctk.BaseConfig):
             (filter_removed / len_before_filter) * 100,
         )
 
-        return rail_links
+        return RailLinks(rail_links)
 
 
 class Other(ctk.BaseConfig):
@@ -372,7 +427,7 @@ class Other(ctk.BaseConfig):
 
     def clean_mastermap_sites(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame
-    ) -> gpd.GeoDataFrame:
+    ) -> TransportSites:
         """Read, clean and prepare mastermap sites data for further filtering."""
         mm_sites = gpd.read_file(
             self.mastermap_sites.path(raw_input),
@@ -415,21 +470,50 @@ class Other(ctk.BaseConfig):
             len_before_filter,
             (filter_removed / len_before_filter) * 100,
         )
-        return transport_sites
+        return TransportSites(transport_sites)
 
     def load_bustops(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
     ) -> pd.DataFrame:
+        """Load bus stop data from the NapTAN dataset.
+
+        Parameters
+        ----------
+        raw_input
+            Root path for the input data.
+        boundary
+            Boundary to use for climate analysis. Stops outside boundary are discarded.
+        output_path
+            Path to store the intermediary output.
+
+        Returns
+        -------
+            Processed and cleaned bus-stops.
+        """
         naptan = pd.read_csv(
             raw_input / self.bus_stops,
             usecols=[col.value for col in definitions.NaPTANCols],
         )
         return _clean_bus_stops(boundary, naptan, output_path)
 
-    def _clean_national_cycle_network(
+    def national_cycle_network(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
-    ) -> None:
-        """Read and clean National Cycle Network data, then write to file."""
+    ) -> gpd.GeoDataFrame:
+        """Read and clean National Cycle Network data, then write to file.
+
+        Parameters
+        ----------
+        raw_input
+            Root path for the input data.
+        boundary
+            Boundary to use for climate analysis. Stops outside boundary are discarded.
+        output_path
+            Path to store the intermediary output.
+
+        Returns
+        -------
+            Processed and cleaned National Cycle Network.
+        """
         ncn = gpd.read_file(
             raw_input / self.ncn_sustrans,
             mask=boundary,
@@ -459,6 +543,7 @@ class Other(ctk.BaseConfig):
             ncn,
             output_path,
         )
+        return ncn
 
 
 def _populate_os_road_structure(
@@ -548,101 +633,443 @@ def _populate_os_road_structure(
 ### RAIL
 
 
-def _clean_passenger_rail(
-    rail_links: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    len_before_filter = len(rail_links)
-    passenger_rail = rail_links[
-        rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
-            [
-                definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
-                definitions.OSRailRailwayUse.PASSENGER,
-            ]
-        )
-    ]
-    passenger_rail = passenger_rail[
-        passenger_rail[definitions.OSRailCols.DESCRIPTION].isin(
-            [
-                definitions.OSRailDescription.MAIN_LINE,
-                definitions.OSRailDescription.MAIN_LINE_AND_TRAM,
-                definitions.OSRailDescription.MAIN_LINE_AND_RAPID_TRANSPORT_SYSTEM,
-            ]
-        )
-    ]
-    filter_removed = len_before_filter - len(passenger_rail)
-    LOG.debug(
-        "Passenger rail links filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(passenger_rail, output_path)
-    return passenger_rail
+@dataclasses.dataclass
+class RailLinks:
+    """Stores and processes rail link data."""
 
+    rail_links: gpd.GeoDataFrame
 
-def _clean_freight_rail(
-    rail_links: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS rail data to freight rail network, then write to file."""
-    len_before_filter = len(rail_links)
-    freight_rail = rail_links[
-        rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
-            [
-                definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
-                definitions.OSRailRailwayUse.FREIGHT,
-            ]
+    def passenger_rail(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Retrieve passenger rail link data from link data.
+
+        Parameters
+        ----------
+        output_path
+            Path to output passenger rail intermediary output.
+
+        Returns
+        -------
+            Passenger rail links.
+        """
+        len_before_filter = len(self.rail_links)
+        passenger_rail = self.rail_links[
+            self.rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
+                [
+                    definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
+                    definitions.OSRailRailwayUse.PASSENGER,
+                ]
+            )
+        ]
+        passenger_rail = passenger_rail[
+            passenger_rail[definitions.OSRailCols.DESCRIPTION].isin(
+                [
+                    definitions.OSRailDescription.MAIN_LINE,
+                    definitions.OSRailDescription.MAIN_LINE_AND_TRAM,
+                    definitions.OSRailDescription.MAIN_LINE_AND_RAPID_TRANSPORT_SYSTEM,
+                ]
+            )
+        ]
+        filter_removed = len_before_filter - len(passenger_rail)
+        LOG.debug(
+            "Passenger rail links filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
         )
-    ]
-    filter_removed = len_before_filter - len(freight_rail)
-    LOG.debug(
-        "Freight rail links filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        freight_rail,
-        output_path,
-    )
-    return freight_rail
+        cleaning_funcs.write_to_file(passenger_rail, output_path)
+        return passenger_rail
+
+    def freight_rail(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Retrieve freight rail link data from link data.
+
+        Parameters
+        ----------
+        output_path
+            Path to output freight rail intermediary output.
+
+        Returns
+        -------
+            Freight rail links.
+        """
+        len_before_filter = len(self.rail_links)
+        freight_rail = self.rail_links[
+            self.rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
+                [
+                    definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
+                    definitions.OSRailRailwayUse.FREIGHT,
+                ]
+            )
+        ]
+        filter_removed = len_before_filter - len(freight_rail)
+        LOG.debug(
+            "Freight rail links filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            freight_rail,
+            output_path,
+        )
+        return freight_rail
+
+    def tram_network(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Retrieve tram rail link data from link data.
+
+        Parameters
+        ----------
+        output_path
+            Path to output tram rail intermediary output.
+
+        Returns
+        -------
+            Tram rail links.
+        """
+        len_before_filter = len(self.rail_links)
+        tram_links = self.rail_links[
+            self.rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
+                [
+                    definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
+                    definitions.OSRailRailwayUse.PASSENGER,
+                ]
+            )
+        ]
+        tram_links = tram_links[
+            tram_links[definitions.OSRailCols.DESCRIPTION].isin(
+                [
+                    definitions.OSRailDescription.TRAM,
+                    definitions.OSRailDescription.MAIN_LINE_AND_TRAM,
+                ]
+            )
+        ]
+        filter_removed = len_before_filter - len(tram_links)
+        LOG.debug(
+            "Tram network links filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(tram_links, output_path)
+        return tram_links
+
+    def rapid_transport_network(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS rail links for rapid transport network, then write to file."""
+        len_before_filter = len(self.rail_links)
+        rapid_transport_links = self.rail_links[
+            self.rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
+                [
+                    definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
+                    definitions.OSRailRailwayUse.PASSENGER,
+                ]
+            )
+        ]
+        rapid_transport_links = rapid_transport_links[
+            rapid_transport_links[definitions.OSRailCols.DESCRIPTION].isin(
+                [
+                    definitions.OSRailDescription.RAPID_TRANSPORT_SYSTEM,
+                    definitions.OSRailDescription.MAIN_LINE_AND_RAPID_TRANSPORT_SYSTEM,
+                ]
+            )
+        ]
+
+        filter_removed = len_before_filter - len(rapid_transport_links)
+        LOG.debug(
+            "Rapid transport links filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            rapid_transport_links,
+            output_path,
+        )
+        return rapid_transport_links
 
 
 ### OTHER
 
 
-def _clean_airports(
-    transport_sites: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS MM Sites for airports and write to file."""
-    len_before_filter = len(transport_sites)
-    air_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.AIR_TRANSPORT
-    ]
-    airports = air_transport[
-        air_transport[definitions.MasterMapSiteCols.FUNCTION]
-        == definitions.MasterMapFunction.AIRPORT
-    ]
-    airports = airports.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.FUNCTION,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-            definitions.MasterMapSiteCols.EXTENT_DEFINITION,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+@dataclasses.dataclass
+class TransportSites:
+    """Stores and processes OS MasterMap transport site data."""
+
+    transport_sites: gpd.GeoDataFrame
+
+    def airports(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for airports and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for airport data
+
+        Returns
+        -------
+            MasterMap airport sites.
+        """
+        len_before_filter = len(self.transport_sites)
+        air_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.AIR_TRANSPORT
         ]
-    )
-    filter_removed = len_before_filter - len(airports)
-    LOG.debug(
-        "Transport sites filtered to airports - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(airports, output_path)
-    return airports
+        airports = air_transport[
+            air_transport[definitions.MasterMapSiteCols.FUNCTION]
+            == definitions.MasterMapFunction.AIRPORT
+        ]
+        airports = airports.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.FUNCTION,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+                definitions.MasterMapSiteCols.EXTENT_DEFINITION,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+            ]
+        )
+        filter_removed = len_before_filter - len(airports)
+        LOG.debug(
+            "Transport sites filtered to airports - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(airports, output_path)
+        return airports
+
+    def train_stations(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for train stations and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for train station data
+
+        Returns
+        -------
+            OS MasterMap train station data.
+        """
+        len_before_filter = len(self.transport_sites)
+        rail_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
+        ]
+        train_stations = rail_transport[
+            rail_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
+                definitions.MasterMapFunction.RAILWAY_STATION
+            )
+        ]
+        # Stakeholder names use '+' to join multiple stakeholders,
+        # e.g. London Underground + Network Rail,
+        # So we want to filter for strings containing 'Network Rail'
+        train_stations = train_stations[
+            (
+                train_stations[definitions.MasterMapSiteCols.STAKEHOLDER_1].str.contains(
+                    "Network Rail"
+                )
+            )
+        ]
+        train_stations = train_stations.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+            ]
+        )
+        filter_removed = len_before_filter - len(train_stations)
+        LOG.debug(
+            "Train stations filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            train_stations,
+            output_path,
+        )
+
+        return train_stations
+
+    def tram_stations(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for tram stations and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for tram station data
+
+        Returns
+        -------
+            OS MM Tram station data.
+        """
+        len_before_filter = len(self.transport_sites)
+        rail_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
+        ]
+        tram_stations = rail_transport[
+            rail_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
+                definitions.MasterMapFunction.TRAM_STATION
+            )
+        ]
+        tram_stations = tram_stations.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+            ]
+        )
+        filter_removed = len_before_filter - len(tram_stations)
+        LOG.debug(
+            "Tram stations filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(tram_stations, output_path)
+        return tram_stations
+
+    def rapid_transport_stations(
+        self,
+        output_path: pd.DataFrame,
+        rapid_transport_stakeholders: list[str],
+    ) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for rapid transport stations and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for rapid transport station data
+        rapid_transport_stakeholders
+            Stakeholders to filter for.
+
+        Returns
+        -------
+            OS MM rapid transport station
+        """
+        len_before_filter = len(self.transport_sites)
+        rail_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
+        ]
+        rapid_transport_stations = rail_transport[
+            rail_transport[definitions.MasterMapSiteCols.STAKEHOLDER_1].str.contains(
+                "|".join(rapid_transport_stakeholders)
+            )
+        ]
+        rapid_transport_stations = rapid_transport_stations.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+            ]
+        )
+        filter_removed = len_before_filter - len(rapid_transport_stations)
+        LOG.debug(
+            "Rapid transport stations filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            rapid_transport_stations,
+            output_path,
+        )
+        return rapid_transport_stations
+
+    def ferry_terminals(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for ferry terminals and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for ferry terminal data
+
+        Returns
+        -------
+            OS MM ferry terminals.
+        """
+        len_before_filter = len(self.transport_sites)
+        water_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.WATER_TRANSPORT
+        ]
+        ferry_terminals = water_transport[
+            water_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
+                definitions.MasterMapFunction.FERRY_TERMINAL
+            )
+        ]
+        ferry_terminals = ferry_terminals.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+            ]
+        )
+        filter_removed = len_before_filter - len(water_transport)
+        LOG.debug(
+            "Ferry terminals filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            ferry_terminals,
+            output_path,
+        )
+        return ferry_terminals
+
+    def bus_coach_stations(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
+        """Filter OS MM Sites for bus and coach stations and write to file.
+
+        Parameters
+        ----------
+        output_path
+            Intermediate output path for bus and coach stations data.
+
+        Returns
+        -------
+            OS MM bus and coach stations.
+        """
+        len_before_filter = len(self.transport_sites)
+        road_transport = self.transport_sites[
+            self.transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
+            == definitions.MasterMapFunctionTheme.ROAD_TRANSPORT
+        ]
+        bus_coach_stations = road_transport[
+            road_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
+                "|".join(
+                    [
+                        definitions.MasterMapFunction.BUS_STATION,
+                        definitions.MasterMapFunction.COACH_STATION,
+                    ]
+                )
+            )
+        ]
+        bus_coach_stations = bus_coach_stations.drop(
+            columns=[
+                definitions.MasterMapSiteCols.FUNCTION_THEME,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
+                definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
+                definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
+            ]
+        )
+        filter_removed = len_before_filter - len(bus_coach_stations)
+        LOG.debug(
+            "Bus and coach stations filtered - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(
+            bus_coach_stations,
+            output_path,
+        )
+        return bus_coach_stations
 
 
 def _clean_bus_stops(
@@ -685,264 +1112,3 @@ def _clean_bus_stops(
         (filter_removed / len_before_filter) * 100,
     )
     cleaning_funcs.write_to_file(bus_stops, output_path)
-
-
-def _clean_train_stations(
-    transport_sites: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS MM Sites for train stations and write to file."""
-    len_before_filter = len(transport_sites)
-    rail_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
-    ]
-    train_stations = rail_transport[
-        rail_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
-            definitions.MasterMapFunction.RAILWAY_STATION
-        )
-    ]
-    # Stakeholder names use '+' to join multiple stakeholders,
-    # e.g. London Underground + Network Rail,
-    # So we want to filter for strings containing 'Network Rail'
-    train_stations = train_stations[
-        (
-            train_stations[definitions.MasterMapSiteCols.STAKEHOLDER_1].str.contains(
-                "Network Rail"
-            )
-        )
-    ]
-    train_stations = train_stations.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-        ]
-    )
-    filter_removed = len_before_filter - len(train_stations)
-    LOG.debug(
-        "Train stations filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        train_stations,
-        output_path,
-    )
-
-    return train_stations
-
-
-def _clean_tram_stations(
-    transport_sites: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS MM Sites for tram stations and write to file."""
-    len_before_filter = len(transport_sites)
-    rail_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
-    ]
-    tram_stations = rail_transport[
-        rail_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
-            definitions.MasterMapFunction.TRAM_STATION
-        )
-    ]
-    tram_stations = tram_stations.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-        ]
-    )
-    filter_removed = len_before_filter - len(tram_stations)
-    LOG.debug(
-        "Tram stations filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(tram_stations, output_path)
-    return tram_stations
-
-
-def _clean_rapid_transport_stations(
-    transport_sites: gpd.GeoDataFrame,
-    output_path: pd.DataFrame,
-    rapid_transport_stakeholders: list[str],
-) -> gpd.GeoDataFrame:
-    """Filter OS MM Sites for rapid transport stations and write to file."""
-    len_before_filter = len(transport_sites)
-    rail_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.RAIL_TRANSPORT
-    ]
-    rapid_transport_stations = rail_transport[
-        rail_transport[definitions.MasterMapSiteCols.STAKEHOLDER_1].str.contains("|".join())
-    ]
-    rapid_transport_stations = rapid_transport_stations.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-        ]
-    )
-    filter_removed = len_before_filter - len(rapid_transport_stations)
-    LOG.debug(
-        "Rapid transport stations filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        rapid_transport_stations,
-        output_path,
-    )
-    return rapid_transport_stations
-
-
-def _clean_ferry_terminals(
-    transport_sites: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> None:
-    """Filter OS MM Sites for ferry terminals and write to file."""
-    len_before_filter = len(transport_sites)
-    water_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.WATER_TRANSPORT
-    ]
-    ferry_terminals = water_transport[
-        water_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
-            definitions.MasterMapFunction.FERRY_TERMINAL
-        )
-    ]
-    ferry_terminals = ferry_terminals.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-        ]
-    )
-    filter_removed = len_before_filter - len(water_transport)
-    LOG.debug(
-        "Ferry terminals filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        ferry_terminals,
-        output_path,
-    )
-    return ferry_terminals
-
-
-def _clean_bus_coach_stations(
-    transport_sites: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS MM Sites for bus and coach stations and write to file."""
-    len_before_filter = len(transport_sites)
-    road_transport = transport_sites[
-        transport_sites[definitions.MasterMapSiteCols.FUNCTION_THEME]
-        == definitions.MasterMapFunctionTheme.ROAD_TRANSPORT
-    ]
-    bus_coach_stations = road_transport[
-        road_transport[definitions.MasterMapSiteCols.FUNCTION].str.contains(
-            "|".join(
-                [
-                    definitions.MasterMapFunction.BUS_STATION,
-                    definitions.MasterMapFunction.COACH_STATION,
-                ]
-            )
-        )
-    ]
-    bus_coach_stations = bus_coach_stations.drop(
-        columns=[
-            definitions.MasterMapSiteCols.FUNCTION_THEME,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_3,
-            definitions.MasterMapSiteCols.DISTINCTIVE_NAME_4,
-            definitions.MasterMapSiteCols.STAKEHOLDER_1_ROLE,
-        ]
-    )
-    filter_removed = len_before_filter - len(bus_coach_stations)
-    LOG.debug(
-        "Bus and coach stations filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        bus_coach_stations,
-        output_path,
-    )
-    return bus_coach_stations
-
-
-def _clean_tram_network(
-    rail_links: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS rail links for tram network, then write to file."""
-    len_before_filter = len(rail_links)
-    tram_links = rail_links[
-        rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
-            [
-                definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
-                definitions.OSRailRailwayUse.PASSENGER,
-            ]
-        )
-    ]
-    tram_links = tram_links[
-        tram_links[definitions.OSRailCols.DESCRIPTION].isin(
-            [
-                definitions.OSRailDescription.TRAM,
-                definitions.OSRailDescription.MAIN_LINE_AND_TRAM,
-            ]
-        )
-    ]
-    filter_removed = len_before_filter - len(tram_links)
-    LOG.debug(
-        "Tram network links filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(tram_links, output_path)
-    return tram_links
-
-
-def _clean_rapid_transport_network(
-    rail_links: gpd.GeoDataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Filter OS rail links for rapid transport network, then write to file."""
-    len_before_filter = len(rail_links)
-    rapid_transport_links = rail_links[
-        rail_links[definitions.OSRailCols.RAILWAY_USE].isin(
-            [
-                definitions.OSRailRailwayUse.FREIGHT_AND_PASSENGER,
-                definitions.OSRailRailwayUse.PASSENGER,
-            ]
-        )
-    ]
-    rapid_transport_links = rapid_transport_links[
-        rapid_transport_links[definitions.OSRailCols.DESCRIPTION].isin(
-            [
-                definitions.OSRailDescription.RAPID_TRANSPORT_SYSTEM,
-                definitions.OSRailDescription.MAIN_LINE_AND_RAPID_TRANSPORT_SYSTEM,
-            ]
-        )
-    ]
-
-    filter_removed = len_before_filter - len(rapid_transport_links)
-    LOG.debug(
-        "Rapid transport links filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        rapid_transport_links,
-        output_path,
-    )
-    return rapid_transport_links

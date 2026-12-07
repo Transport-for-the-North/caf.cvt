@@ -1293,12 +1293,9 @@ class Config(ctk.BaseConfig):
     weights: WeightConfig
     constants: ConstantConfig
 
-    @pydantic.model_validator(mode="after")
-    def _set_boundary_cache(self) -> Self:
+    def __post_init__(self) -> None:
         """Set internal only parameters."""
         self._boundary_cache: gpd.GeoDataFrame | None = None
-        """The boundary to use for climate analysis."""
-        return self
 
     def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
         """Get the boundary for the analysis area.
@@ -1331,8 +1328,8 @@ class Config(ctk.BaseConfig):
         """
         Get the boundary to use for clipping and filtering datasets based on the config.
 
-        Validate the boundary inputs in the config and reads the appropriate boundary file, which
-        can either be a bespoke boundary, an STB boundary, or a CA boundary.
+        Validate the boundary inputs in the config and reads the appropriate boundary file,
+        which can either be a bespoke boundary, an STB boundary, or a CA boundary.
 
         Returns
         -------
@@ -1366,3 +1363,19 @@ class Config(ctk.BaseConfig):
             "You must provide one of: "
             "`boundary_path`, `stb`, or `ca`."
         )
+
+    def get_boundary_name(self) -> str:
+        """
+        Get the name of the boundary area from the config.
+
+        Returns
+        -------
+        str
+            The name of the boundary area, either the STB, CA, or "model area" if neither is
+            specified.
+        """
+        if self.parameters.stb:
+            return self.parameters.stb
+        if self.parameters.ca:
+            return self.parameters.ca
+        return "model area"

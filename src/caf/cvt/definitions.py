@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import pathlib
+import pathlib  # noqa: TC003 # used in classes used in pydantic sub-classes.
 import zipfile
 from typing import TYPE_CHECKING, cast
 
@@ -43,6 +43,17 @@ class ZipFileEntry:
     file_path: pathlib.Path
 
     def path(self, root: pathlib.Path | None = None) -> str:
+        """Build the path to the zipped file.
+
+        Parameters
+        ----------
+        root, optional
+            If given zip_path is treated as a relative path from root, by default None
+
+        Returns
+        -------
+            Path to zipped file.
+        """
         if root is not None:
             path = root / self.zip_path
         else:
@@ -68,6 +79,19 @@ class NestedZipFileEntry(ctk.BaseConfig):
     file_path: pathlib.Path
 
     def read_csv(self, root: pathlib.Path, **kwargs) -> pd.DataFrame:
+        """Read CSV from nested file Entry.
+
+        kwargs can be given to be passed to pd.read_csv.
+
+        Parameters
+        ----------
+        root
+            Root that `self.outer_zip_path` is given relative to.
+
+        Returns
+        -------
+            Data within the CSV.
+        """
         if root is None:
             path = root / self.outer_zip_path
         else:
@@ -357,6 +381,8 @@ class NoHAMRoadCols(enum.StrEnum):
 
 
 class ModelRailCols(enum.StrEnum):
+    """Column Definitions for Model Rail data."""
+
     A_NODE = "A"
     B_NODE = "B"
     COST = "cost"

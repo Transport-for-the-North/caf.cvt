@@ -12,7 +12,6 @@ from rasterstats import zonal_stats
 from caf.cvt import (
     cleaning_funcs,
     functional_rules,
-    infrastructure,
     model_config,
     risk_summary,
 )
@@ -501,7 +500,8 @@ def _get_road_risk(
         LOG.info("Calculating road risk...")
         if config.switches.all_roads:
             _os_open_road_risk(
-                config.infrastructure.road._clean_os_roads(
+                config,
+                config.infrastructure.road.os_road_links(
                     config.paths.raw_input, config.boundary(), config.paths.os_road_model_input
                 ),
                 hazard_layers,
@@ -510,7 +510,7 @@ def _get_road_risk(
         if config.switches.noham_roads:
             _noham_road_risk(
                 config,
-                config.infrastructure.road._clean_noham_roads(
+                config.infrastructure.road.noham_road_links(
                     config.paths.raw_input,
                     config.boundary(),
                     config.paths.noham_road_model_input,
@@ -522,7 +522,7 @@ def _get_road_risk(
         if config.switches.model_roads:
             _model_road_risk(
                 config,
-                config.infrastructure.road._clean_model_roads(
+                config.infrastructure.road.model_road_links(
                     config.boundary(),
                     config.paths.model_road_model_input,
                 ),
@@ -759,6 +759,7 @@ def _calculate_noham_risk(noham: pd.DataFrame, user_classes: list[str]) -> pd.Da
 
 def _model_road_risk(
     config: model_config.Config,
+    model_net_flows: gpd.GeoDataFrame,
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
@@ -768,8 +769,6 @@ def _model_road_risk(
     output, and write to file.
     """
     LOG.info("Layering transport model roads with hazard likelihood and calculating risk...")
-    model_net_flows = gpd.read_file(config.paths.model_roads_demand_model_input)
-
     if model_net_flows.empty:
         LOG.warning("Transport model network flows layer is empty. Skipping.")
         return
@@ -913,8 +912,7 @@ def _get_rail_risk(
         if config.switches.passenger_rail:
             _passenger_rail_risk(
                 config,
-                infrastructure._clean_passenger_rail(
-                    links,
+                links.passenger_rail(
                     config.paths.passenger_rail_model_input,
                 ),
                 hazard_layers,
@@ -923,26 +921,21 @@ def _get_rail_risk(
         if config.switches.freight_rail:
             _freight_rail_risk(
                 config,
-                infrastructure._clean_freight_rail(
-                    links, config.paths.freight_rail_model_input
-                ),
+                links.freight_rail(config.paths.freight_rail_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.tram_network:
             _tram_network_risk(
                 config,
-                infrastructure._clean_tram_network(
-                    links, config.paths.tram_network_model_input
-                ),
+                links.tram_network(config.paths.tram_network_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.rapid_transport_network:
             _rapid_transport_network_risk(
                 config,
-                infrastructure._clean_rapid_transport_network(
-                    links,
+                links.rapid_transport_network(
                     config.paths.rapid_transport_network_model_input,
                 ),
                 hazard_layers,
@@ -1165,7 +1158,7 @@ def _get_other_risk(
             config,
             config.infrastructure.other.load_bustops(
                 config.paths.raw_input,
-                config.paths.raw_input,
+                config.boundary(),
                 config.paths.bus_stops_model_input,
             ),
             hazard_layers,
@@ -1174,9 +1167,10 @@ def _get_other_risk(
 
     if config.switches.national_cycle_network:
         _national_cycle_network_risk(
-            config.infrastructure.other._clean_national_cycle_network(
+            config,
+            config.infrastructure.other.national_cycle_network(
                 config.paths.raw_input,
-                config.boundary,
+                config.boundary(),
                 config.paths.national_cycle_network_model_input,
             ),
             hazard_layers,
@@ -1201,42 +1195,35 @@ def _get_other_risk(
         if config.switches.train_stations:
             _train_stations_risk(
                 config,
-                infrastructure._clean_train_stations(
-                    sites, config.paths.train_stations_model_input
-                ),
+                sites.train_stations(config.paths.train_stations_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.airports:
             _airports_risk(
                 config,
-                infrastructure._clean_airports(sites, config.paths.airports_model_input),
+                sites.airports(config.paths.airports_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.bus_coach_stations:
             _bus_coach_stations_risk(
                 config,
-                infrastructure._clean_bus_coach_stations(
-                    sites, config.paths.bus_coach_stations_model_input
-                ),
+                sites.bus_coach_stations(config.paths.bus_coach_stations_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.tram_stations:
             _tram_stations_risk(
                 config,
-                infrastructure._clean_tram_stations(
-                    sites, config.paths.tram_stations_model_input
-                ),
+                sites.tram_stations(config.paths.tram_stations_model_input),
                 hazard_layers,
                 risk_cols,
             )
         if config.switches.rapid_transport_stations:
             _rapid_transport_stations_risk(
                 config,
-                infrastructure._clean_rapid_transport_stations(
-                    sites,
+                sites.rapid_transport_stations(
                     config.paths.rapid_transport_stations_model_input,
                     config.constants.rapid_transport_stakeholders,
                 ),
@@ -1246,9 +1233,7 @@ def _get_other_risk(
         if config.switches.ferry_terminals:
             _ferry_terminals_risk(
                 config,
-                infrastructure._clean_ferry_terminals(
-                    sites, config.paths.ferry_terminals_model_input
-                ),
+                sites.ferry_terminals(config.paths.ferry_terminals_model_input),
                 hazard_layers,
                 risk_cols,
             )
@@ -1376,12 +1361,12 @@ def _airports_risk(
 
 def _bus_coach_stations_risk(
     config: model_config.Config,
+    bus_coach_stations: gpd.GeoDataFrame,
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Get bus and coach station risk and write to file."""
     LOG.info("Layering bus and coach stations with hazard likelihood...")
-    bus_coach_stations = gpd.read_file(config.paths.bus_coach_stations_model_input)
 
     if bus_coach_stations.empty:
         LOG.warning("Bus and coach stations layer is empty. Skipping.")
@@ -1426,12 +1411,12 @@ def _bus_coach_stations_risk(
 
 def _bus_stops_risk(
     config: model_config.Config,
+    bus_stops: gpd.GeoDataFrame,
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
     """Intersect bus stops with hazard likelihood, clean output, and write to file."""
     LOG.info("Layering bus stops with hazard likelihood...")
-    bus_stops = gpd.read_file(config.paths.bus_stops_model_input)
 
     if bus_stops.empty:
         LOG.warning("Bus stops layer is empty. Skipping.")
@@ -1693,6 +1678,7 @@ def _national_cycle_network_risk(
 
 def _tram_network_risk(
     config: model_config.Config,
+    tram_network: gpd.GeoDataFrame,
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
@@ -1701,7 +1687,6 @@ def _tram_network_risk(
     Intersect tram network with hazard likelihood, clean output, then write to file.
     """
     LOG.info("Layering tram network with hazard likelihood...")
-    tram_network = gpd.read_file(config.paths.tram_network_model_input)
 
     if tram_network.empty:
         LOG.warning("Tram network layer is empty. Skipping.")
@@ -1764,6 +1749,7 @@ def _tram_network_risk(
 
 def _rapid_transport_network_risk(
     config: model_config.Config,
+    rapid_transport: gpd.GeoDataFrame,
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
@@ -1772,7 +1758,6 @@ def _rapid_transport_network_risk(
     Intersect rapid transport network with hazard likelihood, clean output, then write to file.
     """
     LOG.info("Layering rapid transport network with hazard likelihood...")
-    rapid_transport = gpd.read_file(config.paths.rapid_transport_network_model_input)
 
     if rapid_transport.empty:
         LOG.warning("Rapid transport network layer is empty. Skipping.")
