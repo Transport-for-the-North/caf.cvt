@@ -284,7 +284,7 @@ def _process_variable_for_scenario(
     session: requests.Session,
 ) -> tuple[xr.DataArray, xr.DataArray]:
     """Read and clean CHESS-SCAPE climate data for variable in entire scenario period."""
-    params = definitions.Scenarios.get_chess_scape_params()[scenario]
+    params = scenario.get_chess_scape_params()
     LOG.info(
         "Reading CHESS-SCAPE data for %s variable, %s scenario (RCP%s %s-%s)",
         variable,

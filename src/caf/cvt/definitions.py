@@ -13,7 +13,8 @@ if TYPE_CHECKING:
 
 # GLOBAL CONSTANTS
 
-BNG_CRS = "EPSG:27700"  # British National Grid CRS, for use in spatially merging datasets
+BNG_CRS = "EPSG:27700"  # British National Grid CRS, used for Easting/Northing coordinates
+WGS84_CRS = "EPSG:4326"  # WGS 84 CRS, used for latitude/longitude coordinates
 ID_COL = "id"
 NA_COL = "N/A"
 GEOMETRY_COL = "geometry"
@@ -363,26 +364,26 @@ class Scenarios(enum.StrEnum):
         # TODO (DJ): Fix this to handle multiple future scenarios
         return f"{cls.CURRENT}_or_{cls.FUTURE_2DEG}"
 
-    @classmethod
-    def get_chess_scape_params(cls) -> dict[Scenarios, dict[str, int]]:
+    def get_chess_scape_params(self) -> dict[str, int]:
         """Return the CHESS-SCAPE parameters for the scenario."""
         return {
-            cls.CURRENT: {
+            Scenarios.CURRENT: {
                 "rcp": 85,
                 "start_year": 2001,
                 "end_year": 2020,
             },
-            cls.FUTURE_2DEG: {
+            Scenarios.FUTURE_2DEG: {
                 "rcp": 60,
                 "start_year": 2061,
                 "end_year": 2080,
             },
-            cls.FUTURE_4DEG: {
+            Scenarios.FUTURE_4DEG: {
                 "rcp": 85,
                 "start_year": 2061,
                 "end_year": 2080,
             }
-        }
+        }[self]
+
 
 class RiskCols(RiskColumn):
     """Column definitions for risk layers."""

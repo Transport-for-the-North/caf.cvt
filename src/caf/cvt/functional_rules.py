@@ -5,11 +5,14 @@ import logging
 import pathlib
 import warnings
 
+import climate_indices
 import contextily as ctx
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pyet
+import pyproj
 import rasterio
 import shapely
 import sklearn
@@ -45,6 +48,7 @@ _NUM_MATRIX_VARIABLES = 2
 
 _HEAT_INTENSITY_QUANTILE = 0.99
 _COLD_INTENSITY_QUANTILE = 0.01
+_DROUGHT_INTENSITY_QUANTILE = 0.99
 
 _CCRA_RISK_BANDS = {
     1: (1, 2),
@@ -69,6 +73,9 @@ _FLOODING_PIXEL_SIZE_M = 2
 _FLOODING_TILE_SIZE_PIXELS = 2048
 
 _KELVIN_TO_CELSIUS_OFFSET = 273.15
+_SECONDS_TO_DAYS_MULTIPLIER = 86400  # Number of seconds in a day
+
+_DROUGHT_ACCUMULATION_PERIOD_MONTHS = 6
 
 _PLOT_ALPHA_BASEMAP = 0.7
 _PLOT_ALPHA_NO_BASEMAP = 1.0
@@ -151,6 +158,25 @@ def _calculate_threshold_frequency(
         frequency_data[metric_name] = frequency.where(valid_cells)
 
     return xr.Dataset(frequency_data)
+
+
+def _convert_to_gregorian_calendar(climate_data: xr.DataArray) -> xr.DataArray:
+    """Convert time coordinate to datetime64 Gregorian for climate_indices compatibility."""
+    time_dim = definitions.ClimateDimensions.TIME
+    converted = climate_data.convert_calendar(
+        "proleptic_gregorian",
+        dim=time_dim,
+        align_on="year",
+        use_cftime=False,
+    )
+    converted = converted.assign_coords(
+        {
+            time_dim: converted[time_dim].to_numpy().astype("datetime64[ns]"),
+        }
+    )
+    converted[time_dim].attrs.pop("calendar", None)
+    converted[time_dim].encoding.pop("calendar", None)
+    return converted
 
 
 def _combine_climate_variables(
@@ -923,12 +949,12 @@ def apply_functional_rules(config: model_config.Config, boundary: gpd.GeoDataFra
 def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
     """Combine extreme heat, extreme cold, drought and storm indexes into a single index."""
     LOG.info("Calculating extreme weather risk index...")
-    extreme_heat = _extreme_heat_index(config, boundary)
+    #extreme_heat = _extreme_heat_index(config, boundary)
+    #extreme_cold = _extreme_cold_index(config, boundary)
 
-    extreme_cold = _extreme_cold_index(config, boundary)
+    drought = _drought_index(config, boundary)
 
-    drought = pd.DataFrame()
-    storm = pd.DataFrame()
+    storm = _storm_index(config, boundary)
 
 
     LOG.info("Combining extreme heat, extreme cold, drought and storm indexes.")
@@ -1038,7 +1064,7 @@ def _extreme_heat_index(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame
 ) -> gpd.GeoDataFrame:
-    """Combine several datasets into extreme heat index by merging on their hazard grid."""
+    """Calculate extreme heat index using high temperature intensity and frequency."""
     LOG.info("Calculating extreme heat index...")
     extreme_heat_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
     for scenario in definitions.Scenarios:
@@ -1193,7 +1219,7 @@ def _extreme_cold_index(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame,
 ) -> gpd.GeoDataFrame:
-    """Combine several datasets into extreme cold index by merging on their hazard grid."""
+    """Calculate extreme cold index using low temperature intensity and frequency."""
     LOG.info("Calculating extreme cold index...")
     extreme_cold_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
     for scenario in definitions.Scenarios:
@@ -1365,6 +1391,166 @@ def _extreme_cold_index(
     return extreme_cold_index
 
 #### DROUGHT
+
+# 1. Calculate Potential Evapotranspiration (PET), using the chosen method
+# 2. Calculate Standardized Precipitation Evapotranspiration Index (SPEI),
+# choosing accumulation period, using spei or climate-indices or pyet packages
+# 3. Calculate drought frequency using SPEI time series with thresholds
+# 4. Calculate drought intensity as 99th percentile, or mean of drought months?
+# 5. Combine frequency and intensity to calculate the overall drought index
+
+
+def _drought_index(
+    config: model_config.Config,
+    boundary: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
+    """Calculate drought index using SPEI and drought frequency and intensity."""
+    LOG.info("Calculating drought index.")
+    drought_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+    spei_fitting_params = None
+
+    for scenario in definitions.Scenarios:
+        LOG.info("Processing scenario: %s", scenario)
+        with (
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("tasmin", scenario)
+            ) as tasmin,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("tasmax", scenario)
+            ) as tasmax,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("pr", scenario)
+            ) as precipitation,
+        ):
+            tasmin_da = tasmin["tasmin"] - _KELVIN_TO_CELSIUS_OFFSET
+            tasmax_da = tasmax["tasmax"] - _KELVIN_TO_CELSIUS_OFFSET
+            # Convert from kg m-2 s-1 to mm/day
+            precipitation_da = precipitation["pr"] * _SECONDS_TO_DAYS_MULTIPLIER
+
+            # TODO (DJ): Check that distribution stays the same for future scenarios
+            spei_da = _calculate_spei(
+                tasmin=tasmin_da,
+                tasmax=tasmax_da,
+                precipitation=precipitation_da,
+                scenario=scenario,
+                spei_fitting_params=spei_fitting_params
+            )
+
+            drought_intensity = _calculate_climate_intensity(
+                climate_data=spei_da,
+                quantile=_DROUGHT_INTENSITY_QUANTILE
+            )
+
+            drought_frequency = _calculate_threshold_frequency(
+                climate_data=spei_da,
+                thresholds=definitions.ExtremeWeatherSubHazards.DROUGHT.get_thresholds()
+            )
+
+            # Combine into single drought index
+
+
+            LOG.info("Placeholder")
+
+    return drought_index
+
+
+def _calculate_spei(
+    tasmin: xr.DataArray,
+    tasmax: xr.DataArray,
+    precipitation: xr.DataArray,
+    scenario: definitions.Scenarios,
+    spei_fitting_params: dict | None
+) -> xr.DataArray:
+    """Calculate the Standardized Precipitation-Evapotranspiration Index (SPEI)."""
+    tasmin_da = _convert_to_gregorian_calendar(tasmin)
+    tasmax_da = _convert_to_gregorian_calendar(tasmax)
+    precipitation_da = _convert_to_gregorian_calendar(precipitation)
+
+    tasmin_da, tasmax_da, precipitation_da = xr.align(
+        tasmin_da,
+        tasmax_da,
+        precipitation_da,
+        join="exact",
+    )
+
+    # TODO (DJ): Consider reading mean temperature from CHESS SCAPE directly.
+    tasmean_da = (tasmin_da + tasmax_da) / 2
+    xv, yv = np.meshgrid(
+        tasmean_da[definitions.ClimateDimensions.X].to_numpy(),
+        tasmean_da[definitions.ClimateDimensions.Y].to_numpy()
+    )
+
+    transformer = pyproj.Transformer.from_crs(
+        definitions.BNG_CRS,
+        definitions.WGS84_CRS,
+        always_xy=True
+    )
+
+    _, lat = transformer.transform(xv, yv)
+    lat_da = xr.DataArray(
+        lat,
+        coords={
+            definitions.ClimateDimensions.Y:
+                tasmean_da[definitions.ClimateDimensions.Y].to_numpy(),
+            definitions.ClimateDimensions.X:
+                tasmean_da[definitions.ClimateDimensions.X].to_numpy()
+        },
+        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X)
+    )
+
+    lat_da = np.deg2rad(lat_da)
+    pet = pyet.hargreaves(
+        tmean=tasmean_da,
+        tmax=tasmax_da,
+        tmin=tasmin_da,
+        lat=lat_da,
+    )
+
+    # Calculate SPEI
+    monthly_precipitation = precipitation_da.resample(time="MS").sum()
+    monthly_pet = pet.resample(time="MS").sum()
+    if spei_fitting_params is None:
+        if scenario != definitions.Scenarios.CURRENT:
+            raise ValueError(
+                "SPEI fitting parameters must be calibrated on the current scenario "
+                "before processing future scenarios."
+            )
+
+        # For fitting, match preprocessing done by climate indices spei function in indices.py
+        monthly_precipitation_for_fit = xr.where(
+            monthly_precipitation < 0,
+            0,
+            monthly_precipitation,
+        )
+        climatic_water_balance_for_fit = (
+            monthly_precipitation_for_fit - monthly_pet
+        ) + 1000.0 # Ensures positive values for fitting the gamma distribution
+        spei_fit = climate_indices.drought.fit_diagnostics(
+            values=climatic_water_balance_for_fit,
+            scale=_DROUGHT_ACCUMULATION_PERIOD_MONTHS,
+            distribution=climate_indices.compute.Distribution.gamma,
+            periodicity=climate_indices.compute.Periodicity.monthly,
+            calibration_year_initial=scenario.get_chess_scape_params()["start_year"],
+            calibration_year_final=scenario.get_chess_scape_params()["end_year"],
+            time_dim=definitions.ClimateDimensions.TIME
+        )
+        spei_fitting_params = {
+            "alpha": spei_fit["alpha"],
+            "beta": spei_fit["beta"],
+            "prob_zero": spei_fit["prob_zero"],
+        }
+
+    return climate_indices.drought.spei(
+        precips_mm = monthly_precipitation,
+        pet_mm = monthly_pet,
+        scale = _DROUGHT_ACCUMULATION_PERIOD_MONTHS,
+        distribution=climate_indices.compute.Distribution.gamma,
+        periodicity=climate_indices.compute.Periodicity.monthly,
+        calibration_year_initial=definitions.Scenarios.CURRENT.get_chess_scape_params()["start_year"],
+        calibration_year_final=definitions.Scenarios.CURRENT.get_chess_scape_params()["end_year"],
+        fitting_params=spei_fitting_params,
+    )
+
 
 
 #### STORMS
