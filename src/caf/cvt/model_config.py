@@ -1294,9 +1294,10 @@ class Config(ctk.BaseConfig):
     constants: ConstantConfig
 
     @pydantic.model_validator(mode="after")
-    def _set_boundary(self) -> None:
+    def _set_boundary(self) -> Self:
         """Set internal only parameters."""
         self._boundary_cache: gpd.GeoDataFrame | None = None  # pylint: disable = attribute-defined-outside-init
+        return self
 
     def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
         """Get the boundary for the analysis area.
