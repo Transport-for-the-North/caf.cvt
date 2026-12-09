@@ -92,7 +92,7 @@ class NestedZipFileEntry(ctk.BaseConfig):
         -------
             Data within the CSV.
         """
-        if root is None:
+        if root is not None:
             path = root / self.outer_zip_path
         else:
             path = self.outer_zip_path

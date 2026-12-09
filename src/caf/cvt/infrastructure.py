@@ -1112,3 +1112,4 @@ def _clean_bus_stops(
         (filter_removed / len_before_filter) * 100,
     )
     cleaning_funcs.write_to_file(bus_stops, output_path)
+    return bus_stops

@@ -706,7 +706,7 @@ class SwitchConfig(ctk.BaseConfig):
     all_roads: bool
     noham_roads: bool
     model_roads: bool
-    model_rail: bool
+    model_rail: bool = False
     passenger_rail: bool
     freight_rail: bool
     airports: bool
