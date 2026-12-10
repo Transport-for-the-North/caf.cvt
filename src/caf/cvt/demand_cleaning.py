@@ -44,33 +44,33 @@ def clean_demand(config: model_config.Config, boundary: gpd.GeoDataFrame) -> Non
     """
     LOG.info("Cleaning demand data...")
     if config.switches.freight_rail:
-        _clean_freight_demand(config, boundary)
+        clean_freight_demand(config, boundary)
     if config.switches.noham_roads:
-        _clean_noham_flows(config)
+        clean_noham_flows(config)
     if config.switches.model_roads:
-        _clean_model_road_flows(config)
+        clean_model_road_flows(config)
     LOG.info("Finished cleaning demand data.")
 
 
 ### FREIGHT
 
 
-def _clean_freight_demand(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
+def clean_freight_demand(
+    config: model_config.Config, boundary: gpd.GeoDataFrame, os_freight_rail: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
     """Clean freight demand data ready for analysis."""
     LOG.info("Cleaning freight demand data...")
     freight_network_demand = _read_freight_demand(
         config.paths.raw_input / config.demand.freight_demand, boundary
     )
 
-    os_freight_network_demand = _map_freight_networks(
-        freight_network_demand,
-        config.paths.freight_rail_model_input,
-    )
+    os_freight_network_demand = _map_freight_networks(freight_network_demand, os_freight_rail)
 
     cleaning_funcs.write_to_file(
         os_freight_network_demand,
         config.paths.freight_demand_model_input,
     )
+    return os_freight_network_demand
 
 
 def _read_freight_demand(path: pathlib.Path, boundary: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -98,10 +98,9 @@ def _read_freight_demand(path: pathlib.Path, boundary: gpd.GeoDataFrame) -> gpd.
 
 
 def _map_freight_networks(
-    freight_network_demand: gpd.GeoDataFrame, os_path: pathlib.Path
+    freight_network_demand: gpd.GeoDataFrame, os_freight_rail: gpd.GeoDataFrame
 ) -> gpd.GeoDataFrame:
     """Map freight demand data onto OS network, then clean and return."""
-    os_freight_rail = gpd.read_file(os_path)
     os_freight_rail = os_freight_rail.to_crs(freight_network_demand.crs)
     len_before_mapping = len(freight_network_demand)
     os_freight_network_demand = gpd.sjoin_nearest(
@@ -129,10 +128,11 @@ def _map_freight_networks(
 ### NOHAM FLOWS
 
 
-def _clean_noham_flows(config: model_config.Config) -> None:
+def clean_noham_flows(
+    config: model_config.Config, noham_network: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
     """Clean NoHAM flows data, aggregate link flows, merge with network, then write to file."""
     LOG.info("Cleaning NoHAM demand data...")
-    noham_network = gpd.read_file(config.paths.noham_road_model_input)
     network_link_ids = set(noham_network[definitions.ID_COL])
 
     scenario_flows = {}
@@ -191,6 +191,7 @@ def _clean_noham_flows(config: model_config.Config) -> None:
     )
 
     cleaning_funcs.write_to_file(noham_net_flows, config.paths.noham_demand_model_input)
+    return noham_net_flows
 
 
 def _read_noham_h5(
@@ -398,14 +399,15 @@ def _aggregate_link_flows_tp(
 ### TRANSPORT MODEL FLOWS
 
 
-def _clean_model_road_flows(config: model_config.Config) -> None:
+def clean_model_road_flows(
+    config: model_config.Config, model_road_links: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
     """Clean model flows data, aggregate link flows, merge with network, then write to file."""
     LOG.info("Cleaning model road flows data...")
     uc_link_flows = pd.read_csv(config.demand.model_road_flows.link_flows)
     ufs = pd.read_csv(config.demand.model_road_flows.ufs)
     annualisation_factors = pd.read_csv(config.demand.model_road_flows.annualisation_factors)
 
-    model_road_links = gpd.read_file(config.paths.model_roads_model_input)
     model_road_user_classes = config.parameters.user_classes.model_roads
 
     uc_link_flows = uc_link_flows.drop(columns=["id"])
@@ -530,3 +532,4 @@ def _clean_model_road_flows(config: model_config.Config) -> None:
         model_road_uc_link_flows,
         config.paths.model_roads_demand_model_input,
     )
+    return model_road_uc_link_flows

@@ -11,6 +11,7 @@ from rasterstats import zonal_stats
 
 from caf.cvt import (
     cleaning_funcs,
+    demand_cleaning,
     functional_rules,
     model_config,
     risk_summary,
@@ -510,11 +511,14 @@ def _get_road_risk(
         if config.switches.noham_roads:
             _noham_road_risk(
                 config,
-                config.infrastructure.road.noham_road_links(
-                    config.paths.raw_input,
-                    config.boundary(),
-                    config.paths.noham_road_model_input,
-                    config.constants.noham_road_id_threshold,
+                demand_cleaning.clean_noham_flows(
+                    config,
+                    config.infrastructure.road.noham_road_links(
+                        config.paths.raw_input,
+                        config.boundary(),
+                        config.paths.noham_road_model_input,
+                        config.constants.noham_road_id_threshold,
+                    ),
                 ),
                 hazard_layers,
                 risk_cols,
@@ -522,9 +526,12 @@ def _get_road_risk(
         if config.switches.model_roads:
             _model_road_risk(
                 config,
-                config.infrastructure.road.model_road_links(
-                    config.boundary(),
-                    config.paths.model_road_model_input,
+                demand_cleaning.clean_model_road_flows(
+                    config,
+                    config.infrastructure.road.model_road_links(
+                        config.boundary(),
+                        config.paths.model_road_model_input,
+                    ),
                 ),
                 hazard_layers,
                 risk_cols,
@@ -921,7 +928,11 @@ def _get_rail_risk(
         if config.switches.freight_rail:
             _freight_rail_risk(
                 config,
-                links.freight_rail(config.paths.freight_rail_model_input),
+                demand_cleaning.clean_freight_demand(
+                    config,
+                    config.boundary(),
+                    links.freight_rail(config.paths.freight_rail_model_input),
+                ),
                 hazard_layers,
                 risk_cols,
             )

@@ -8,7 +8,6 @@ import caf.toolkit as ctk
 
 from caf import cvt
 from caf.cvt.asset_hazard_weighting import run_asset_hazard_weighting
-from caf.cvt.demand_cleaning import clean_demand
 from caf.cvt.functional_rules import apply_functional_rules
 from caf.cvt.hazard_cleaning import clean_hazards
 from caf.cvt.layering import layering
@@ -26,7 +25,6 @@ def _run_model(args: argparse.Namespace) -> None:
         if config.switches.run_data_cleaning:
             LOG.info("Starting data cleaning step...")
             clean_hazards(config, config.boundary())
-            clean_demand(config, config.boundary())
             LOG.info("Finished data cleaning step.")
 
         if config.switches.run_functional_rules:
