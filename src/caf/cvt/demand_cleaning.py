@@ -21,37 +21,6 @@ LOG = logging.getLogger(__name__)
 _FREIGHT_DEMAND_NETWORK_MAP_MAX_DISTANCE = 500
 
 
-## DEMAND
-
-
-def clean_demand(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """
-    Clean demand datasets ready for analysis.
-
-    Use config switches to clean the relevant demand datasets, including freight rail, NoHAM,
-    and model road flows.
-
-    Parameters
-    ----------
-    config : model_config.Config
-        The model configuration object containing switches and paths.
-    boundary : gpd.GeoDataFrame
-        The geographic boundary to clip demand data to.
-
-    Returns
-    -------
-    None
-    """
-    LOG.info("Cleaning demand data...")
-    if config.switches.freight_rail:
-        clean_freight_demand(config, boundary)
-    if config.switches.noham_roads:
-        clean_noham_flows(config)
-    if config.switches.model_roads:
-        clean_model_road_flows(config)
-    LOG.info("Finished cleaning demand data.")
-
-
 ### FREIGHT
 
 
