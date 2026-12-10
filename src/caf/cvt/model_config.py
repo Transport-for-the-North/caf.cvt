@@ -1,11 +1,15 @@
 """Module for setting up the model configuration."""
 
+import logging
 import pathlib
 from typing import ClassVar, Self, cast
 
 import caf.toolkit as ctk
+import geopandas as gpd
 import pydantic
 
+from caf.cvt import definitions
+from caf.cvt import infrastructure as infrastructure_
 from caf.cvt.definitions import (
     AssetTypes,
     DroughtCols,
@@ -23,40 +27,8 @@ from caf.cvt.definitions import (
     StormCols,
 )
 
+LOG = logging.getLogger(__name__)
 ### CONFIG SET UP
-
-
-class ZipFileEntry(ctk.BaseConfig):
-    """Configuration for a file within a zip archive.
-
-    Attributes
-    ----------
-    zip_path : pathlib.Path
-        Path to the zip file.
-    file_path : pathlib.Path
-        Path within the zip file.
-    """
-
-    zip_path: pathlib.Path
-    file_path: pathlib.Path
-
-
-class NestedZipFileEntry(ctk.BaseConfig):
-    """Configuration for a nested zip file entry.
-
-    Attributes
-    ----------
-    outer_zip_path : pathlib.Path
-        Path to the outer zip file.
-    inner_zip_path : pathlib.Path
-        Path to the inner zip file within the outer zip.
-    file_path : pathlib.Path
-        Path to the file within the inner zip file.
-    """
-
-    outer_zip_path: pathlib.Path
-    inner_zip_path: pathlib.Path
-    file_path: pathlib.Path
 
 
 # -------------------------
@@ -439,96 +411,6 @@ class OtherInput(ctk.BaseConfig):
         return v
 
 
-class ModelRoadsEntry(ctk.BaseConfig):
-    """Configuration for the transport model road network data.
-
-    Attributes
-    ----------
-    nodes: pathlib.Path
-        Path to the nodes CSV file.
-    links: pathlib.Path
-        Path to the links CSV file.
-    shaped_links: pathlib.Path
-        Path to the shaped links shapefile.
-    """
-
-    nodes: pathlib.Path
-    links: pathlib.Path
-    shaped_links: pathlib.Path
-
-
-class Road(ctk.BaseConfig):
-    """Configuration for road infrastructure data.
-
-    Attributes
-    ----------
-    os_road : ZipFileEntry
-        Configuration for the OS road zip file entry.
-    os_road_lookup: NestedZipFileEntry
-        Configuration for the nested OS road lookup zip file entry.
-    mm_highways: ZipFileEntry
-        Configuration for the MasterMap Highways Network zip file entry.
-    noham: NoHAMEntry
-        Configuration for the NoHAM road network data.
-    model_roads: ModelRoadsEntry
-        Configuration for the transport model road network data.
-    """
-
-    os_road: ZipFileEntry
-    os_road_lookup: NestedZipFileEntry
-    mm_highways: ZipFileEntry
-    noham: pathlib.Path
-    model_roads: ModelRoadsEntry
-
-
-class Rail(ctk.BaseConfig):
-    """Configuration for rail infrastructure data.
-
-    Attributes
-    ----------
-    rail_links : ZipFileEntry
-        Configuration for the rail links zip file entry.
-    """
-
-    rail_links: ZipFileEntry
-
-
-class Other(ctk.BaseConfig):
-    """Configuration for other infrastructure data.
-
-    Attributes
-    ----------
-    bus_stops : pathlib.Path
-        Path to the bus stops data.
-    ncn_sustrans : pathlib.Path
-        Path to the NCN Sustrans data.
-    mastermap_sites: ZipFileEntry
-        Configuration for the MasterMap Sites zip file entry.
-    """
-
-    bus_stops: pathlib.Path
-    ncn_sustrans: pathlib.Path
-    mastermap_sites: ZipFileEntry
-
-
-class InfrastructureConfig(ctk.BaseConfig):
-    """Configuration for infrastructure data.
-
-    Attributes
-    ----------
-    road : Road
-        Configuration for road infrastructure data.
-    rail : Rail
-        Configuration for rail infrastructure data.
-    other : Other
-        Configuration for other infrastructure data.
-    """
-
-    road: Road
-    rail: Rail
-    other: Other
-
-
 class ExtremeWeather(ctk.BaseConfig):
     """Configuration for extreme weather data.
 
@@ -614,7 +496,7 @@ class GeoSureEntry(ctk.BaseConfig):
        Configuration for the premium GeoSure entry.
     """
 
-    open: ZipFileEntry
+    open: definitions.ZipFileEntry
     premium: PremiumGeoSureEntry
 
 
@@ -671,7 +553,7 @@ class HazardsConfig(ctk.BaseConfig):
         Configuration for ground stability data.
     """
 
-    coastal_erosion: ZipFileEntry
+    coastal_erosion: definitions.ZipFileEntry
     extreme_weather: ExtremeWeather
     flooding: Flooding
     ground_stability: GroundStability
@@ -824,6 +706,7 @@ class SwitchConfig(ctk.BaseConfig):
     all_roads: bool
     noham_roads: bool
     model_roads: bool
+    model_rail: bool = False
     passenger_rail: bool
     freight_rail: bool
     airports: bool
@@ -862,6 +745,7 @@ class SwitchConfig(ctk.BaseConfig):
                 self.noham_roads,
                 self.model_roads,
                 self.passenger_rail,
+                self.model_rail,
                 self.freight_rail,
                 self.airports,
                 self.bus_stops,
@@ -1401,10 +1285,99 @@ class Config(ctk.BaseConfig):
     parameters: ParameterConfig
     paths: PathConfig
     other_input: OtherInput
-    infrastructure: InfrastructureConfig
+    infrastructure: infrastructure_.InfrastructureConfig
     hazards: HazardsConfig
     demand: DemandConfig
     asset_hazard_weighting: AssetHazardWeightingConfig | None = None
     structure_vulnerability: StructureVulnerabilityConfig
     weights: WeightConfig
     constants: ConstantConfig
+
+    @pydantic.model_validator(mode="after")
+    def _set_boundary(self) -> Self:
+        """Set internal only parameters."""
+        self._boundary_cache: gpd.GeoDataFrame | None = None  # pylint: disable = attribute-defined-outside-init
+        return self
+
+    def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
+        """Get the boundary for the analysis area.
+
+        If the boundary is cached the, this will be returned, rather than
+        load from a file.
+
+        Parameters
+        ----------
+        low_memory, optional
+            If False (Default) the boundary is cached which can be returned if
+            loaded in again. Otherwise the boundary is not cached and the cache is cleared.
+
+        Returns
+        -------
+            gpd.GeoDataFrame: The boundary of the analysis area.
+        """
+        if self._boundary_cache is None:
+            boundary = self._read_boundary()
+            if not low_memory:
+                self._boundary_cache = boundary  # pylint: disable = attribute-defined-outside-init
+            return boundary
+        if low_memory:
+            temp = self._boundary_cache.copy()
+            self._boundary_cache = None  # pylint: disable = attribute-defined-outside-init
+            return temp
+        return self._boundary_cache
+
+    def _read_boundary(self) -> gpd.GeoDataFrame:
+        """
+        Get the boundary to use for clipping and filtering datasets based on the config.
+
+        Validate the boundary inputs in the config and reads the appropriate boundary file,
+        which can either be a bespoke boundary, an STB boundary, or a CA boundary.
+
+        Returns
+        -------
+        gpd.GeoDataFrame
+            The boundary GeoDataFrame to use for clipping and filtering datasets.
+        """
+        if self.other_input.boundary_path is not None and self.other_input.boundary_path != "":
+            LOG.info("Using specific boundary file: %s", self.other_input.boundary_path)
+            return gpd.read_file(self.paths.raw_input / self.other_input.boundary_path)
+
+        if self.parameters.stb is not None:
+            LOG.info("Using boundary for STB: %s", self.parameters.stb)
+            stb_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.stb_path)
+            stb_boundary = stb_boundaries[stb_boundaries["stb_name"] == self.parameters.stb]
+            stb_boundary = stb_boundary[["stb_name", definitions.GEOMETRY_COL]]
+            if stb_boundary.empty:
+                raise ValueError(f"No boundary found for STB: '{self.parameters.stb}'")
+            return stb_boundary
+
+        if self.parameters.ca is not None:
+            LOG.info("Using boundary for CA: %s", self.parameters.ca)
+            ca_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.ca_path)
+            ca_boundary = ca_boundaries[ca_boundaries["CAUTH25NM"] == self.parameters.ca]
+            ca_boundary = ca_boundary[["CAUTH25NM", definitions.GEOMETRY_COL]]
+            if ca_boundary.empty:
+                raise ValueError(f"No boundary found for CA: '{self.parameters.ca}'")
+            return ca_boundary
+
+        raise ValueError(
+            "No valid boundary specified in config. "
+            "You must provide one of: "
+            "`boundary_path`, `stb`, or `ca`."
+        )
+
+    def get_boundary_name(self) -> str:
+        """
+        Get the name of the boundary area from the config.
+
+        Returns
+        -------
+        str
+            The name of the boundary area, either the STB, CA, or "model area" if neither is
+            specified.
+        """
+        if self.parameters.stb:
+            return self.parameters.stb
+        if self.parameters.ca:
+            return self.parameters.ca
+        return "model area"

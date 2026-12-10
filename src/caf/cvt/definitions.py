@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import enum
-from dataclasses import dataclass
+import pathlib  # noqa: TC003 # used in classes used in pydantic sub-classes.
+import zipfile
 from typing import TYPE_CHECKING, cast
 
+import caf.toolkit as ctk
 import numpy as np
+import pandas as pd
 
 if TYPE_CHECKING:
     import openpyxl
@@ -21,6 +25,87 @@ FLOODING_TILE_SIZE_M = 10000
 RASTER_UNAVAILABLE = -9999
 
 # CLASSES
+
+
+@dataclasses.dataclass
+class ZipFileEntry:
+    """Configuration for a file within a zip archive.
+
+    Attributes
+    ----------
+    zip_path : pathlib.Path
+        Path to the zip file.
+    file_path : pathlib.Path
+        Path within the zip file.
+    """
+
+    zip_path: pathlib.Path
+    file_path: pathlib.Path
+
+    def path(self, root: pathlib.Path | None = None) -> str:
+        """Build the path to the zipped file.
+
+        Parameters
+        ----------
+        root, optional
+            If given zip_path is treated as a relative path from root, by default None
+
+        Returns
+        -------
+            Path to zipped file.
+        """
+        if root is not None:
+            path = root / self.zip_path
+        else:
+            path = self.zip_path
+        return f"zip://{path}!{self.file_path.as_posix()}"
+
+
+class NestedZipFileEntry(ctk.BaseConfig):
+    """Configuration for a nested zip file entry.
+
+    Attributes
+    ----------
+    outer_zip_path : pathlib.Path
+        Path to the outer zip file.
+    inner_zip_path : pathlib.Path
+        Path to the inner zip file within the outer zip.
+    file_path : pathlib.Path
+        Path to the file within the inner zip file.
+    """
+
+    outer_zip_path: pathlib.Path
+    inner_zip_path: pathlib.Path
+    file_path: pathlib.Path
+
+    def read_csv(self, root: pathlib.Path, **kwargs) -> pd.DataFrame:
+        """Read CSV from nested file Entry.
+
+        kwargs can be given to be passed to pd.read_csv.
+
+        Parameters
+        ----------
+        root
+            Root that `self.outer_zip_path` is given relative to.
+
+        Returns
+        -------
+            Data within the CSV.
+        """
+        if root is not None:
+            path = root / self.outer_zip_path
+        else:
+            path = self.outer_zip_path
+        with (
+            zipfile.ZipFile(path) as outer,
+            outer.open(self.inner_zip_path.as_posix()) as inner_zip_bytes,
+            zipfile.ZipFile(inner_zip_bytes) as inner,
+            inner.open(self.file_path.as_posix()) as csv_file,
+        ):
+            return pd.read_csv(
+                csv_file,
+                **kwargs,
+            )
 
 
 class RiskColumn(enum.StrEnum):
@@ -293,6 +378,14 @@ class NoHAMRoadCols(enum.StrEnum):
     """Definitions for NoHAM road columns."""
 
     LINK_ID = "link_id"
+
+
+class ModelRailCols(enum.StrEnum):
+    """Column Definitions for Model Rail data."""
+
+    A_NODE = "A"
+    B_NODE = "B"
+    COST = "cost"
 
 
 class OSRailCols(enum.StrEnum):
@@ -619,7 +712,7 @@ class LikelihoodCategories(enum.StrEnum):
         }
 
 
-@dataclass
+@dataclasses.dataclass
 class CellStyle:
     """Cell style definitions for risk summary spreadsheet."""
 

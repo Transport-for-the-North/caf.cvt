@@ -1022,7 +1022,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
     if all_empty:
         LOG.warning(
             "Geosure data is unavailable for %s. Switching ground stability hazard off.",
-            cleaning_funcs.get_boundary_name(config),
+            config.get_boundary_name(),
         )
         return True
 
@@ -1062,7 +1062,7 @@ def _clean_coastal_erosion(config: model_config.Config, boundary: gpd.GeoDataFra
         LOG.warning(
             "Coastal erosion data is unavailable for %s. "
             "Switching coastal erosion hazard off.",
-            cleaning_funcs.get_boundary_name(config),
+            config.get_boundary_name(),
         )
         config.switches.coastal_erosion = False
     LOG.info("Finished cleaning coastal erosion data.")
