@@ -130,51 +130,6 @@ class PathConfig(ctk.BaseConfig):
         "flooding_model_input": ("hazard_model_input", "Flooding", True),
         "ground_stability_model_input": ("hazard_model_input", "Ground Stability", True),
         "coastal_erosion_model_input": ("hazard_model_input", "Coastal Erosion", True),
-        "hazard_grid_model_input": ("extreme_weather_model_input", "hazard_grid.gpkg", False),
-        "summer_max_temperature_model_input": (
-            "extreme_weather_model_input",
-            "summer_max_temperature_change.csv",
-            False,
-        ),
-        "winter_min_temperature_model_input": (
-            "extreme_weather_model_input",
-            "winter_min_temperature_change.csv",
-            False,
-        ),
-        "summer_precipitation_model_input": (
-            "extreme_weather_model_input",
-            "summer_precipitation_change.csv",
-            False,
-        ),
-        "winter_precipitation_model_input": (
-            "extreme_weather_model_input",
-            "winter_precipitation_change.csv",
-            False,
-        ),
-        "rain_days_model_input": ("extreme_weather_model_input", "10mm_rain_days.gpkg", False),
-        "drought_severity_index_model_input": (
-            "extreme_weather_model_input",
-            "drought_severity_index.gpkg",
-            False,
-        ),
-        "hot_summer_days_model_input": (
-            "extreme_weather_model_input",
-            "hot_summer_days.csv",
-            False,
-        ),
-        "extreme_summer_days_model_input": (
-            "extreme_weather_model_input",
-            "extreme_summer_days.csv",
-            False,
-        ),
-        "frost_days_model_input": ("extreme_weather_model_input", "frost_days.csv", False),
-        "icing_days_model_input": ("extreme_weather_model_input", "icing_days.csv", False),
-        "wind_speed_model_input": ("extreme_weather_model_input", "wind_speed.gpkg", False),
-        "wind_driven_rain_model_input": (
-            "extreme_weather_model_input",
-            "wind_driven_rain_index.gpkg",
-            False,
-        ),
         "groundwater_flooding_model_input": (
             "flooding_model_input",
             "groundwater.gpkg",
@@ -209,6 +164,16 @@ class PathConfig(ctk.BaseConfig):
         "extreme_cold_index_model_interim_output": (
             "model_interim_output",
             "extreme_cold_index.gpkg",
+            False,
+        ),
+        "drought_index_model_interim_output": (
+            "model_interim_output",
+            "drought_index.gpkg",
+            False,
+        ),
+        "storm_index_model_interim_output": (
+            "model_interim_output",
+            "storm_index.gpkg",
             False,
         ),
         "flooding_risk_vector_overlay_model_interim_output": (

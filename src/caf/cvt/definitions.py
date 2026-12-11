@@ -133,18 +133,18 @@ class ExtremeWeatherSubHazards(RiskColumn):
             },
             ExtremeWeatherSubHazards.DROUGHT: { # PLACEHOLDER
                 ClimateExposureTypes.INTENSITY: {
-                    1: 2.0,
-                    2: 1.0,
-                    3: 0.0,
-                    4: -1.0,
-                    5: -2.0
+                    1: -2.0,
+                    2: -2.2,
+                    3: -2.4,
+                    4: -2.6,
+                    5: -2.8
                 },
                 ClimateExposureTypes.FREQUENCY: {
-                    1: 0.0,
-                    2: 1.0,
-                    3: 2.0,
-                    4: 4.0,
-                    5: 8.0
+                    1: 0.6, # Based on current scenario values
+                    2: 0.8,
+                    3: 1.0,
+                    4: 1.2,
+                    5: 1.4
                 }
             },
             ExtremeWeatherSubHazards.STORM: { # PLACEHOLDER
@@ -307,23 +307,40 @@ class ExtremeColdSubHazards(RiskColumn):
             ExtremeColdSubHazards.ICING_DAY: 2.0,
         }[self]
 
-    def get_frequency_threshold(self) -> int:
+    def get_frequency_threshold(self) -> float:
         """Return the frequency threshold for an extreme cold subhazard."""
         return {
-            ExtremeColdSubHazards.FROST_DAY: 0,
-            ExtremeColdSubHazards.ICING_DAY: 0,
+            ExtremeColdSubHazards.FROST_DAY: 0.0,
+            ExtremeColdSubHazards.ICING_DAY: 0.0,
         }[self]
 
 
 class DroughtSubHazards(RiskColumn):
     """Column definitions for drought subhazard layers."""
 
-    DROUGHT_SEVERITY_INDEX = "drought_severity_index"
-    PRECIP_SUMMER = "precip_summer"
+    DRY_MONTH = "dry_month"
+    VERY_DRY_MONTH = "very_dry_month"
+    EXTREMELY_DRY_MONTH = "extremely_dry_month"
 
     def get_cmap(self) -> ColourMaps:
         """Return drought colourmap."""
         return ColourMaps.ORANGES
+
+    def get_weight(self) -> float:
+        """Return the weights for drought subhazard layers."""
+        return {
+            DroughtSubHazards.DRY_MONTH: 1.0,
+            DroughtSubHazards.VERY_DRY_MONTH: 2.0,
+            DroughtSubHazards.EXTREMELY_DRY_MONTH: 3.0,
+        }[self]
+
+    def get_frequency_threshold(self) -> float:
+        """Return the frequency threshold for a drought subhazard."""
+        return {
+            DroughtSubHazards.DRY_MONTH: -1,
+            DroughtSubHazards.VERY_DRY_MONTH: -1.5,
+            DroughtSubHazards.EXTREMELY_DRY_MONTH: -2.0,
+        }[self]
 
 
 class StormSubHazards(RiskColumn):

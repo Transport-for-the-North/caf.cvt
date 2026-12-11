@@ -2,9 +2,11 @@
 
 ### LOAD LIBRARIES
 import logging
+import os
 import pathlib
 import warnings
 
+os.environ.setdefault("CLIMATE_INDICES_LOG_LEVEL", "WARNING")
 import climate_indices
 import contextily as ctx
 import geopandas as gpd
@@ -48,7 +50,7 @@ _NUM_MATRIX_VARIABLES = 2
 
 _HEAT_INTENSITY_QUANTILE = 0.99
 _COLD_INTENSITY_QUANTILE = 0.01
-_DROUGHT_INTENSITY_QUANTILE = 0.99
+_DROUGHT_INTENSITY_QUANTILE = 0.01
 
 _CCRA_RISK_BANDS = {
     1: (1, 2),
@@ -951,8 +953,7 @@ def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFra
     LOG.info("Calculating extreme weather risk index...")
     #extreme_heat = _extreme_heat_index(config, boundary)
     #extreme_cold = _extreme_cold_index(config, boundary)
-
-    drought = _drought_index(config, boundary)
+    #drought = _drought_index(config, boundary)
 
     storm = _storm_index(config, boundary)
 
@@ -1392,13 +1393,6 @@ def _extreme_cold_index(
 
 #### DROUGHT
 
-# 1. Calculate Potential Evapotranspiration (PET), using the chosen method
-# 2. Calculate Standardized Precipitation Evapotranspiration Index (SPEI),
-# choosing accumulation period, using spei or climate-indices or pyet packages
-# 3. Calculate drought frequency using SPEI time series with thresholds
-# 4. Calculate drought intensity as 99th percentile, or mean of drought months?
-# 5. Combine frequency and intensity to calculate the overall drought index
-
 
 def _drought_index(
     config: model_config.Config,
@@ -1428,7 +1422,7 @@ def _drought_index(
             precipitation_da = precipitation["pr"] * _SECONDS_TO_DAYS_MULTIPLIER
 
             # TODO (DJ): Check that distribution stays the same for future scenarios
-            spei_da = _calculate_spei(
+            spei_da, spei_fitting_params = _calculate_spei(
                 tasmin=tasmin_da,
                 tasmax=tasmax_da,
                 precipitation=precipitation_da,
@@ -1443,13 +1437,148 @@ def _drought_index(
 
             drought_frequency = _calculate_threshold_frequency(
                 climate_data=spei_da,
-                thresholds=definitions.ExtremeWeatherSubHazards.DROUGHT.get_thresholds()
+                # TODO (DJ): Use frequency thresholds here
+                thresholds={
+                    definitions.DroughtSubHazards.DRY_MONTH.frequency:
+                        definitions.DroughtSubHazards.DRY_MONTH.get_frequency_threshold(),
+                    definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency:
+                        definitions.DroughtSubHazards.VERY_DRY_MONTH.get_frequency_threshold(),
+                    definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.frequency:
+                        definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.get_frequency_threshold()
+                },
+                comparison="below"
+            )
+
+            drought_agg = xr.Dataset(
+                data_vars={
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.intensity: drought_intensity,
+                    definitions.DroughtSubHazards.DRY_MONTH.frequency:
+                        drought_frequency[definitions.DroughtSubHazards.DRY_MONTH.frequency],
+                    definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency:
+                        drought_frequency[definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency],
+                    definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.frequency:
+                        drought_frequency[definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.frequency],
+                }
+            )
+
+            drought_agg = _combine_climate_variables(
+                drought_agg,
+                variable_weights={
+                    definitions.DroughtSubHazards.DRY_MONTH.frequency:
+                    definitions.DroughtSubHazards.DRY_MONTH.get_weight(),
+                    definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency:
+                     definitions.DroughtSubHazards.VERY_DRY_MONTH.get_weight(),
+                    definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.frequency:
+                     definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.get_weight(),
+                },
+                output_name=definitions.ExtremeWeatherSubHazards.DROUGHT.frequency,
             )
 
             # Combine into single drought index
+            drought_classified = _threshold_classify(
+                drought_agg,
+                thresholds=definitions.ExtremeWeatherSubHazards.DROUGHT.get_thresholds(),
+                comparison={
+                    definitions.ClimateExposureTypes.INTENSITY: "below",
+                    definitions.ClimateExposureTypes.FREQUENCY: "above",
+                },
+            )
+
+            drought_index_ds = ccra_matrix_calculate(
+                drought_classified,
+                matrix_variables=[
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.intensity,
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.frequency
+                ],
+                composite_range=(1, 5),
+                output_name=definitions.ExtremeWeatherSubHazards.DROUGHT.likelihood
+            )
 
 
-            LOG.info("Placeholder")
+        drought_index_df = drought_index_ds.to_dataframe().reset_index()
+
+        drought_index_df[definitions.GEOMETRY_COL] = [
+            cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
+            for x, y in zip(
+                drought_index_df[definitions.ClimateDimensions.X],
+                drought_index_df[definitions.ClimateDimensions.Y],
+                strict=False
+            )
+        ]
+
+        drought_index_gdf = gpd.GeoDataFrame(
+            drought_index_df,
+            geometry=definitions.GEOMETRY_COL,
+            crs=definitions.BNG_CRS
+        )
+
+        drought_index_gdf = drought_index_gdf.drop(
+            columns=[
+                definitions.ClimateDimensions.X,
+                definitions.ClimateDimensions.Y,
+                # TODO (DJ): Consider keeping all calculation contributing columns
+                definitions.DroughtSubHazards.DRY_MONTH.frequency,
+                definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency,
+                definitions.DroughtSubHazards.EXTREMELY_DRY_MONTH.frequency
+            ],
+            errors="ignore"
+        )
+
+        drought_index_gdf = drought_index_gdf[
+            drought_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
+        ]
+
+        drought_index_gdf = _iterative_spatial_infilling(
+                drought_index_gdf,
+                variables=[
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.intensity,
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.frequency,
+                    definitions.ExtremeWeatherSubHazards.DROUGHT.likelihood
+                ],
+        ).round() # Round averaged values to nearest int, rounding down when exactly halfway
+
+        drought_index_gdf.columns = [
+            f"{col}_{scenario}"
+            for col in drought_index_gdf.columns
+            if col != definitions.GEOMETRY_COL
+        ] + [definitions.GEOMETRY_COL]
+
+        if drought_index.empty:
+            drought_index = drought_index_gdf.copy()
+        else:
+            drought_index = drought_index.merge(
+                drought_index_gdf,
+                on=[definitions.GEOMETRY_COL],
+                how="inner",
+                validate="one_to_one"
+            )
+
+    _validate_index(
+        drought_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.DROUGHT.intensity,
+            definitions.ExtremeWeatherSubHazards.DROUGHT.frequency,
+            definitions.ExtremeWeatherSubHazards.DROUGHT.likelihood
+        ],
+        feature_range=(1, 5)
+    )
+
+    _audit_index(
+        drought_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.DROUGHT.intensity,
+            definitions.ExtremeWeatherSubHazards.DROUGHT.frequency,
+            definitions.ExtremeWeatherSubHazards.DROUGHT.likelihood
+        ],
+        out_path=config.paths.drought_audit,
+        feature_range=(1, 5),
+        cmap_column=definitions.ExtremeWeatherSubHazards.DROUGHT,
+    )
+
+    drought_index.to_file(
+        config.paths.drought_index_model_interim_output,
+        driver="GPKG"
+    )
 
     return drought_index
 
@@ -1460,7 +1589,7 @@ def _calculate_spei(
     precipitation: xr.DataArray,
     scenario: definitions.Scenarios,
     spei_fitting_params: dict | None
-) -> xr.DataArray:
+) -> tuple[xr.DataArray, dict[str, float]]:
     """Calculate the Standardized Precipitation-Evapotranspiration Index (SPEI)."""
     tasmin_da = _convert_to_gregorian_calendar(tasmin)
     tasmax_da = _convert_to_gregorian_calendar(tasmax)
@@ -1525,6 +1654,7 @@ def _calculate_spei(
         climatic_water_balance_for_fit = (
             monthly_precipitation_for_fit - monthly_pet
         ) + 1000.0 # Ensures positive values for fitting the gamma distribution
+        # TODO (DJ): Fix logging issue arising from using climate_indices
         spei_fit = climate_indices.drought.fit_diagnostics(
             values=climatic_water_balance_for_fit,
             scale=_DROUGHT_ACCUMULATION_PERIOD_MONTHS,
@@ -1549,12 +1679,23 @@ def _calculate_spei(
         calibration_year_initial=definitions.Scenarios.CURRENT.get_chess_scape_params()["start_year"],
         calibration_year_final=definitions.Scenarios.CURRENT.get_chess_scape_params()["end_year"],
         fitting_params=spei_fitting_params,
-    )
+    ), spei_fitting_params
 
 
 
 #### STORMS
 
+def _storm_index(
+    config: model_config.Config,
+    boundary: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
+    """Calculate storm index using."""
+    storm_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+
+    for scenario in definitions.Scenarios:
+        LOG.info("Processing scenario %s", scenario)
+
+    return storm_index
 
 
 ### FLOODING
