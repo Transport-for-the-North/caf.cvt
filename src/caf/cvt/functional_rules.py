@@ -48,10 +48,6 @@ warnings.filterwarnings(
 
 _NUM_MATRIX_VARIABLES = 2
 
-_HEAT_INTENSITY_QUANTILE = 0.99
-_COLD_INTENSITY_QUANTILE = 0.01
-_DROUGHT_INTENSITY_QUANTILE = 0.01
-
 _CCRA_RISK_BANDS = {
     1: (1, 2),
     2: (3, 4),
@@ -220,11 +216,10 @@ def _combine_climate_variables(
 def _threshold_classify(
     climate_data: xr.Dataset,
     thresholds: dict[str, dict[int, float]],
-    comparison: dict[str, str] | None = None,
+    comparison: dict[str, str],
 ) -> xr.Dataset:
     """Classify climate metric variables into score categories from threshold mappings."""
     classified = xr.Dataset(coords=climate_data.coords)
-    comparison = comparison or {}
 
     for metric_name, class_thresholds in thresholds.items():
         if not class_thresholds:
@@ -1078,7 +1073,7 @@ def _extreme_heat_index(
             # Intensity is a period-wide percentile
             intensity = _calculate_climate_intensity(
                 tasmax_data,
-                quantile=_HEAT_INTENSITY_QUANTILE,
+                quantile=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.get_intensity_quantile(),
             )
             # Frequency is annualised, then averaged across the 20 year period
             frequency = _calculate_threshold_frequency(
@@ -1093,7 +1088,7 @@ def _extreme_heat_index(
             )
             tasmax_agg = xr.Dataset(
                 data_vars={
-                    definitions.ExtremeHeatSubHazards.EXTREME_HEAT.intensity: intensity,
+                    definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.intensity: intensity,
                     definitions.ExtremeHeatSubHazards.HOT_DAY.frequency:
                         frequency[definitions.ExtremeHeatSubHazards.HOT_DAY.frequency],
                     definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency:
@@ -1113,7 +1108,11 @@ def _extreme_heat_index(
 
             tasmax_classified = _threshold_classify(
                 tasmax_agg,
-                thresholds=definitions.ExtremeHeatSubHazards.get_thresholds()
+                thresholds=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT.get_thresholds(),
+                comparison={
+                    definitions.ClimateExposureTypes.INTENSITY: "above",
+                    definitions.ClimateExposureTypes.FREQUENCY: "above"
+                }
             )
 
             extreme_heat_index_ds = ccra_matrix_calculate(
@@ -1239,7 +1238,7 @@ def _extreme_cold_index(
             # Intensity is a period-wide percentile
             intensity = _calculate_climate_intensity(
                 tasmin_data,
-                quantile=_COLD_INTENSITY_QUANTILE,
+                quantile=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.get_intensity_quantile(),
             )
             # Frequency is annualised, then averaged across the 20 year period
             # Want to calculate frost days, when min temp doesn't exceed 0°C
@@ -1287,7 +1286,7 @@ def _extreme_cold_index(
 
             tasmin_classified = _threshold_classify(
                 tasmin_agg,
-                thresholds=definitions.ExtremeColdSubHazards.get_thresholds(),
+                thresholds=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.get_thresholds(),
                 comparison={
                     definitions.ClimateExposureTypes.INTENSITY: "below",
                     definitions.ClimateExposureTypes.FREQUENCY: "above",
@@ -1432,7 +1431,7 @@ def _drought_index(
 
             drought_intensity = _calculate_climate_intensity(
                 climate_data=spei_da,
-                quantile=_DROUGHT_INTENSITY_QUANTILE
+                quantile=definitions.ExtremeWeatherSubHazards.DROUGHT.get_intensity_quantile()
             )
 
             drought_frequency = _calculate_threshold_frequency(
@@ -1694,6 +1693,80 @@ def _storm_index(
 
     for scenario in definitions.Scenarios:
         LOG.info("Processing scenario %s", scenario)
+        with (
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("pr", scenario)
+            ) as precipitation, # Daily mean precipitation (kg m-2 s-2)
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("sfcWind", scenario)
+            ) as wind, # Daily mean wind speed (m/s)
+        ):
+            precipitation_da = precipitation["pr"] * _SECONDS_TO_DAYS_MULTIPLIER
+            wind_da = wind["sfcWind"]
+
+            precipitation_intensity = _calculate_climate_intensity(
+                climate_data=precipitation_da,
+                quantile=definitions.ExtremeWeatherSubHazards.STORM.get_intensity_quantile(),
+            )
+
+            precipitation_frequency = _calculate_threshold_frequency(
+                climate_data=precipitation_da,
+                thresholds={
+                    definitions.StormSubHazards.R10MM.frequency:
+                        definitions.StormSubHazards.R10MM.get_frequency_threshold(),
+                    definitions.StormSubHazards.R20MM.frequency:
+                        definitions.StormSubHazards.R20MM.get_frequency_threshold()
+                },
+                comparison="above"
+            )
+
+            precipitation_agg = xr.Dataset(
+                data_vars={
+                    definitions.StormSubHazards.PRECIPITATION.intensity:
+                        precipitation_intensity,
+                    definitions.StormSubHazards.R10MM.frequency:
+                        precipitation_frequency[definitions.StormSubHazards.R10MM.frequency],
+                    definitions.StormSubHazards.R20MM.frequency:
+                        precipitation_frequency[definitions.StormSubHazards.R20MM.frequency],
+                }
+            )
+
+            precipitation_agg = _combine_climate_variables(
+                precipitation_agg,
+                variable_weights={
+                    definitions.StormSubHazards.R10MM.frequency:
+                        definitions.StormSubHazards.R10MM.get_weight(),
+                    definitions.StormSubHazards.R20MM.frequency:
+                     definitions.StormSubHazards.R20MM.get_weight(),
+                },
+                output_name=definitions.StormSubHazards.PRECIPITATION.frequency,
+            )
+
+            # Combine into single precipitation index
+            precipitation_classified = _threshold_classify(
+                precipitation_agg,
+                thresholds=definitions.StormSubHazards.PRECIPITATION.get_thresholds(),
+                comparison={
+                    definitions.ClimateExposureTypes.INTENSITY: "above",
+                    definitions.ClimateExposureTypes.FREQUENCY: "above",
+                }
+            )
+
+            precipitation_index_ds = ccra_matrix_calculate(
+                precipitation_classified,
+                matrix_variables=[
+                    definitions.StormSubHazards.PRECIPITATION.intensity,
+                    definitions.StormSubHazards.PRECIPITATION.frequency
+                ],
+                # TODO (DJ): Consider whether this should be (1, 25) so we don't lose
+                # information too early
+                composite_range=(1, 5),
+                output_name=definitions.StormSubHazards.PRECIPITATION.likelihood
+            )
+
+            
+
+            LOG.info("Placeholder")
 
     return storm_index
 

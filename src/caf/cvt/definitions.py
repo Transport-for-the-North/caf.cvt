@@ -166,6 +166,16 @@ class ExtremeWeatherSubHazards(RiskColumn):
         }[self]
 
 
+    def get_intensity_quantile(self) -> float:
+        """Return the intensity quantile for storm subhazard."""
+        return {
+            ExtremeWeatherSubHazards.EXTREME_HEAT: 0.99,
+            ExtremeWeatherSubHazards.EXTREME_COLD: 0.01,
+            ExtremeWeatherSubHazards.DROUGHT: 0.01,
+            ExtremeWeatherSubHazards.STORM: 0.99
+        }[self]
+
+
 class FloodingSubHazards(RiskColumn):
     """Column definitions for flooding subhazard layers."""
 
@@ -346,15 +356,67 @@ class DroughtSubHazards(RiskColumn):
 class StormSubHazards(RiskColumn):
     """Column definitions for storm subhazard layers."""
 
-    RAIN_DAYS = "10mm_rain_days"
-    PRECIP_WINTER = "precip_winter"
-    EXCEEDANCE_DAYS = "avg_exceedance_days"
-    WIND_SPEED = "wind_speed"
-    WIND_DRIVEN_RAIN_INDEX = "wind_driven_rain_index"
+    PRECIPITATION = "precipitation"
+    R10MM = "R10MM"
+    R20MM = "R20MM"
+
+    WIND = "wind"
 
     def get_cmap(self) -> ColourMaps:
         """Return storm colourmap."""
         return ColourMaps.BLUES
+
+    def get_weight(self) -> float:
+        """Return the weights for storm subhazard layers."""
+        return {
+            StormSubHazards.R10MM: 1.0,
+            StormSubHazards.R20MM: 2.0,
+        }[self]
+
+    def get_frequency_threshold(self) -> float:
+        """Return the frequency threshold for a storm subhazard."""
+        return {
+            StormSubHazards.R10MM: 10.0,
+            StormSubHazards.R20MM: 20.0,
+        }[self]
+
+
+    def get_thresholds(self) -> dict[ClimateExposureTypes, dict[int, float]]:
+        """Return the thresholds for precipitation and wind subhazards."""
+        return { # TODO (DJ): Update thresholds later
+            StormSubHazards.PRECIPITATION: {
+                ClimateExposureTypes.INTENSITY: {
+                    1: 14.0,
+                    2: 16.0,
+                    3: 18.0,
+                    4: 20.0,
+                    5: 22.0,
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 4.0,
+                    2: 6.0,
+                    3: 8.0,
+                    4: 10.0,
+                    5: 12.0,
+                }
+            },
+            StormSubHazards.WIND: {
+                ClimateExposureTypes.INTENSITY: {
+                    1: 0.0,
+                    2: 0.0,
+                    3: 0.0,
+                    4: 0.0,
+                    5: 0.0,
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0,
+                    2: 0.0,
+                    3: 0.0,
+                    4: 0.0,
+                    5: 0.0,
+                }
+            }
+        }[self]
 
 
 class ConsequenceCols(RiskColumn):
