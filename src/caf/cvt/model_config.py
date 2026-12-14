@@ -1,11 +1,13 @@
 """Module for setting up the model configuration."""
 
+import dataclasses
 import logging
 import pathlib
 from typing import ClassVar, Self, cast
 
 import caf.toolkit as ctk
 import geopandas as gpd
+import pandas as pd
 import pydantic
 
 from caf.cvt import definitions
@@ -206,6 +208,7 @@ class PathConfig(ctk.BaseConfig):
         "noham_model_output": ("road_model_output", "NoHAM", True),
         "model_roads_model_output": ("road_model_output", "Model Roads", True),
         "passenger_rail_model_output": ("rail_model_output", "Passenger Rail", True),
+        "model_rail_model_output": ("rail_model_output", "Rail Model", True),
         "freight_rail_model_output": ("rail_model_output", "Freight Rail", True),
         "train_stations_model_output": ("other_model_output", "Train Stations", True),
         "airports_model_output": ("other_model_output", "Airports", True),
@@ -263,6 +266,7 @@ class PathConfig(ctk.BaseConfig):
         "noham_layering_audit": ("road_layering_audit", "NoHAM", True),
         "model_roads_layering_audit": ("road_layering_audit", "Model Roads", True),
         "passenger_rail_layering_audit": ("rail_layering_audit", "Passenger Rail", True),
+        "rail_model_layering_audit": ("rail_layering_audit", "Rail Model", True),
         "freight_rail_layering_audit": ("rail_layering_audit", "Freight Rail", True),
         "train_stations_layering_audit": ("other_layering_audit", "Train Stations", True),
         "airports_layering_audit": ("other_layering_audit", "Airports", True),
@@ -308,6 +312,7 @@ class PathConfig(ctk.BaseConfig):
         "noham_summary_audit": ("road_summary_audit", "NoHAM", True),
         "model_road_summary_audit": ("road_summary_audit", "Model Roads", True),
         "passenger_rail_summary_audit": ("rail_summary_audit", "Passenger Rail", True),
+        "rail_model_summary_audit": ("rail_summary_audit", "Rail Model", True),
         "freight_rail_summary_audit": ("rail_summary_audit", "Freight Rail", True),
         "national_cycle_network_summary_audit": (
             "other_summary_audit",
@@ -577,6 +582,38 @@ class ModelRoadFlowsEntry(ctk.BaseConfig):
     annualisation_factors: pathlib.Path
 
 
+@dataclasses.dataclass
+class RailModelDemand:
+    link_demand_path: pydantic.FilePath
+    a_node: str = "A"
+    b_node: str = "B"
+    demand: str = "TDPASSTOT"
+
+    def load(self, boundary: gpd.GeoDataFrame) -> pd.Series:
+        demand = gpd.read_file(
+            self.link_demand_path,
+            columns=[self.a_node, self.b_node, self.demand],
+            mask=boundary,
+        )
+        demand = demand.rename(
+            columns={
+                self.a_node: definitions.ModelRailCols.A_NODE,
+                self.b_node: definitions.ModelRailCols.B_NODE,
+                self.demand: definitions.ModelRailCols.DEMAND,
+            }
+        )
+        demand[definitions.ModelRailCols.ID_COL] = demand.apply(
+            lambda row: definitions.a_b_derived_id(
+                row[definitions.ModelRailCols.A_NODE], row[definitions.ModelRailCols.B_NODE]
+            ),
+            axis=1,
+        )
+
+        return pd.DataFrame(demand).set_index(definitions.ModelRailCols.ID_COL)[
+            definitions.ModelRailCols.DEMAND
+        ]
+
+
 class DemandConfig(ctk.BaseConfig):
     """Configuration for demand data.
 
@@ -599,6 +636,7 @@ class DemandConfig(ctk.BaseConfig):
     noham_years: dict[str, int]
     model_road_flows: ModelRoadFlowsEntry
     nexus: dict[str, pathlib.Path]
+    rail_model_demand: RailModelDemand
 
 
 class IncidentWeightConfig(ctk.BaseConfig):
@@ -706,7 +744,7 @@ class SwitchConfig(ctk.BaseConfig):
     all_roads: bool
     noham_roads: bool
     model_roads: bool
-    model_rail: bool = False
+    rail_model: bool
     passenger_rail: bool
     freight_rail: bool
     airports: bool
@@ -745,7 +783,7 @@ class SwitchConfig(ctk.BaseConfig):
                 self.noham_roads,
                 self.model_roads,
                 self.passenger_rail,
-                self.model_rail,
+                self.rail_model,
                 self.freight_rail,
                 self.airports,
                 self.bus_stops,

@@ -27,6 +27,10 @@ RASTER_UNAVAILABLE = -9999
 # CLASSES
 
 
+def a_b_derived_id(a: int | str, b: int | str) -> str:
+    return f"{a!s}_{b!s}"
+
+
 @dataclasses.dataclass
 class ZipFileEntry:
     """Configuration for a file within a zip archive.
@@ -383,9 +387,11 @@ class NoHAMRoadCols(enum.StrEnum):
 class ModelRailCols(enum.StrEnum):
     """Column Definitions for Model Rail data."""
 
+    ID_COL = "id"
     A_NODE = "A"
     B_NODE = "B"
     COST = "cost"
+    DEMAND = "daily_demand"
 
 
 class OSRailCols(enum.StrEnum):

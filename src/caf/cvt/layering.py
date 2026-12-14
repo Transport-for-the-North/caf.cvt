@@ -11,6 +11,7 @@ from rasterstats import zonal_stats
 
 from caf.cvt import (
     cleaning_funcs,
+    definitions,
     demand_cleaning,
     functional_rules,
     model_config,
@@ -903,6 +904,19 @@ def _get_rail_risk(
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer passenger rail and freight rail network with hazard to assign risk."""
+    if config.switches.rail_model:
+        LOG.info("Calculating model rail risk")
+        _rail_model_risk(
+            config,
+            demand_cleaning.clean_model_rail_demand(
+                config.infrastructure.rail.rail_model_links.load(config.boundary()),
+                config.demand.rail_model_demand.load(config.boundary()),
+            ),
+            config.infrastructure.rail.rail_model_links.descriptive_cols,
+            hazard_layers,
+            risk_cols,
+        )
+
     rail_risk_enabled = any(
         [
             config.switches.passenger_rail,
@@ -1023,6 +1037,69 @@ def _passenger_rail_risk(
         passenger_rail_network_risk,
         ID_COL,
         config.paths.passenger_rail_model_output / output_filename,
+    )
+
+    LOG.info("Finished layering passenger rail network with hazard likelihood.")
+
+
+def _rail_model_risk(
+    config: model_config.Config,
+    rail_network: gpd.GeoDataFrame,
+    descriptive_cols: list[str],
+    hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
+    risk_cols: list[RiskColumn],
+) -> None:
+    """Intersect passenger rail network with hazard to assign risk, clean and write to file."""
+    LOG.info("Layering rail model network with hazard likelihood...")
+
+    if rail_network.empty:
+        LOG.warning("Rail model network layer is empty. Skipping.")
+        return
+
+    rail_model_network_risk = _intersect_infrastructure_hazard_likelihood(
+        rail_network, hazard_layers, config
+    )
+
+    rail_model_network_risk = _apply_asset_hazard_weighting(
+        rail_model_network_risk, AssetTypes.RAIL, hazards=hazard_layers, config=config
+    )
+
+    risk_summary.create_risk_summary(
+        config,
+        asset_risk=rail_model_network_risk,
+        risk_cols=risk_cols,
+        descriptive_cols={col: col.lower() for col in descriptive_cols},
+        out_path=config.paths.rail_model_summary_audit,
+        out_filename="Rail Model Risk Summary.xlsx",
+    )
+
+    _audit_infrastructure_risk(
+        rail_model_network_risk,
+        "Rail Model",
+        risk_cols,
+        config.paths.rail_model_layering_audit,
+        linewidth=1.0,
+        feature_range=(config.constants.score_min, config.constants.score_max),
+    )
+
+    output_filename = "rail_model_network_risk"
+
+    cleaning_funcs.write_to_file(
+        rail_model_network_risk,
+        config.paths.model_rail_model_output / f"{output_filename}.gpkg",
+    )
+
+    rail_model_network_risk = _prepare_model_output(
+        risk_data=rail_model_network_risk.reset_index(),
+        drop_cols=[definitions.ModelRailCols.A_NODE, definitions.ModelRailCols.B_NODE],
+        rename_map={definitions.ModelRailCols.ID_COL: ID_COL},
+        risk_cols_order=risk_cols,
+    )
+
+    _split_csv_shapefile(
+        rail_model_network_risk,
+        ID_COL,
+        config.paths.model_rail_model_output / output_filename,
     )
 
     LOG.info("Finished layering passenger rail network with hazard likelihood.")

@@ -5,6 +5,7 @@
 import logging
 import pathlib
 import tempfile
+import warnings
 
 import geopandas as gpd
 import pandas as pd
@@ -64,6 +65,19 @@ def _read_freight_demand(path: pathlib.Path, boundary: gpd.GeoDataFrame) -> gpd.
     )
 
     return freight_network_demand
+
+
+def clean_model_rail_demand(
+    network_links: gpd.GeoDataFrame, link_demand: pd.Series
+) -> gpd.GeoDataFrame:
+    network_links = network_links.merge(
+        link_demand, how="left", left_index=True, right_index=True
+    )
+    if (missing := network_links[definitions.ModelRailCols.DEMAND].isna()).any():
+        if missing.all():
+            raise ValueError("No link demand found")
+        warnings.warn("Bigfoot warning: Missing links in demand data.", stacklevel=2)
+    return network_links
 
 
 def _map_freight_networks(

@@ -313,6 +313,7 @@ class RailModelShapeFile:
     """Input definition for the rail model shapefile."""
 
     path: pydantic.FilePath
+    descriptive_cols: list[str]
     a_col: str = "A"
     b_col: str = "B"
     cost_col: str = "DISTANCE"
@@ -331,7 +332,7 @@ class RailModelShapeFile:
         Rail model link data.
         """
         data = gpd.read_file(self.path, mask=boundary)[
-            [self.a_col, self.b_col, self.cost_col, "geometry"]
+            [self.a_col, self.b_col, self.cost_col, "geometry", *self.descriptive_cols]
         ]
         data = data.to_crs(definitions.BNG_CRS).rename(
             columns={
@@ -340,9 +341,13 @@ class RailModelShapeFile:
                 self.cost_col: definitions.ModelRailCols.COST,
             }
         )
-        return data.set_index(
-            [definitions.ModelRailCols.A_NODE, definitions.ModelRailCols.B_NODE]
+        data[definitions.ModelRailCols.ID_COL] = data.apply(
+            lambda row: definitions.a_b_derived_id(
+                row[definitions.ModelRailCols.A_NODE], row[definitions.ModelRailCols.B_NODE]
+            ),
+            axis=1,
         )
+        return data.set_index(definitions.ModelRailCols.ID_COL)
 
 
 class Rail(ctk.BaseConfig):
@@ -355,7 +360,7 @@ class Rail(ctk.BaseConfig):
     """
 
     os_rail_links: definitions.ZipFileEntry
-    model_rail_links: RailModelShapeFile | None = None
+    rail_model_links: RailModelShapeFile | None = None
 
     def get_rail_links(
         self,
