@@ -281,7 +281,11 @@ def _fill_risk_summary_column(
     pct_increased_risk = round((increased_risk_length / total_length) * 100)
 
     change_in_risk = round(
-        (length_weighted_avgs[Scenarios.FUTURE_2DEG] - length_weighted_avgs[Scenarios.CURRENT]), 1
+        (
+            length_weighted_avgs[Scenarios.FUTURE_2DEG] -
+            length_weighted_avgs[Scenarios.CURRENT]
+        ),
+        1
     )
 
     risk_averages.loc[len(risk_averages)] = [

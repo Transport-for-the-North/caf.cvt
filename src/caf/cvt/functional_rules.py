@@ -2,23 +2,20 @@
 
 ### LOAD LIBRARIES
 import logging
-import os
 import pathlib
 import warnings
 
-os.environ.setdefault("CLIMATE_INDICES_LOG_LEVEL", "WARNING")
-import climate_indices
 import contextily as ctx
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pyet
 import pyproj
 import rasterio
 import shapely
 import sklearn
 import xarray as xr
+import xclim
 import xyzservices
 from pyogrio.errors import DataLayerError, DataSourceError
 from rasterio.features import rasterize
@@ -159,7 +156,7 @@ def _calculate_threshold_frequency(
 
 
 def _convert_to_gregorian_calendar(climate_data: xr.DataArray) -> xr.DataArray:
-    """Convert time coordinate to datetime64 Gregorian for climate_indices compatibility."""
+    """Convert time coordinate to datetime64 Gregorian for drought-index compatibility."""
     time_dim = definitions.ClimateDimensions.TIME
     converted = climate_data.convert_calendar(
         "proleptic_gregorian",
@@ -175,6 +172,19 @@ def _convert_to_gregorian_calendar(climate_data: xr.DataArray) -> xr.DataArray:
     converted[time_dim].attrs.pop("calendar", None)
     converted[time_dim].encoding.pop("calendar", None)
     return converted
+
+
+def _convert_kelvin_to_celsius(temp_da: xr.DataArray) -> xr.DataArray:
+    """Convert temperature from Kelvin to Celsius."""
+    temp_da = temp_da - _KELVIN_TO_CELSIUS_OFFSET
+    temp_da.attrs["units"] = "degC"
+    return temp_da
+
+def _convert_precip_to_mm_per_day(precip_da: xr.DataArray) -> xr.DataArray:
+    """Convert precipitation from kg m-2 s-1 to mm/day."""
+    precip_da = precip_da * _SECONDS_TO_DAYS_MULTIPLIER
+    precip_da.attrs["units"] = "mm d-1"
+    return precip_da
 
 
 def _combine_climate_variables(
@@ -944,16 +954,16 @@ def apply_functional_rules(config: model_config.Config, boundary: gpd.GeoDataFra
 
 
 def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Combine extreme heat, extreme cold, drought and storm indexes into a single index."""
+    """Combine extreme heat, cold weather, drought and storm indexes into a single index."""
     LOG.info("Calculating extreme weather risk index...")
     #extreme_heat = _extreme_heat_index(config, boundary)
-    #extreme_cold = _extreme_cold_index(config, boundary)
-    #drought = _drought_index(config, boundary)
+    #cold_weather = _cold_weather_index(config, boundary)
+    drought = _drought_index(config, boundary)
 
     storm = _storm_index(config, boundary)
 
 
-    LOG.info("Combining extreme heat, extreme cold, drought and storm indexes.")
+    LOG.info("Combining extreme heat, cold weather, drought and storm indexes.")
     extreme_heat_cold = extreme_heat[
         [
             "grid_id",
@@ -962,12 +972,12 @@ def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFra
             f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.FUTURE_2DEG}",
         ]
     ].merge(
-        extreme_cold[
+        cold_weather[
             [
                 "grid_id",
                 "part",
-                f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.CURRENT}",
-                f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.FUTURE_2DEG}",
+                f"{definitions.ExtremeWeatherSubHazards.COLD_WEATHER}_{definitions.Scenarios.CURRENT}",
+                f"{definitions.ExtremeWeatherSubHazards.COLD_WEATHER}_{definitions.Scenarios.FUTURE_2DEG}",
                 definitions.GEOMETRY_COL,
             ]
         ],
@@ -1004,8 +1014,8 @@ def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFra
         [
             f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.CURRENT}",
             f"{definitions.ExtremeWeatherSubHazards.EXTREME_HEAT}_{definitions.Scenarios.FUTURE_2DEG}",
-            f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.CURRENT}",
-            f"{definitions.ExtremeWeatherSubHazards.EXTREME_COLD}_{definitions.Scenarios.FUTURE_2DEG}",
+            f"{definitions.ExtremeWeatherSubHazards.COLD_WEATHER}_{definitions.Scenarios.CURRENT}",
+            f"{definitions.ExtremeWeatherSubHazards.COLD_WEATHER}_{definitions.Scenarios.FUTURE_2DEG}",
             f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.CURRENT}",
             f"{definitions.ExtremeWeatherSubHazards.DROUGHT}_{definitions.Scenarios.FUTURE_2DEG}",
             f"{definitions.ExtremeWeatherSubHazards.STORM}_{definitions.Scenarios.CURRENT}",
@@ -1069,7 +1079,7 @@ def _extreme_heat_index(
             config.paths.chess_scape_model_input("tasmax", scenario)
         ) as tasmax:
             # TODO (DJ): Retain all aggregations in final dataset, e.g. 99th percentile
-            tasmax_data = tasmax["tasmax"] - _KELVIN_TO_CELSIUS_OFFSET
+            tasmax_data = _convert_kelvin_to_celsius(tasmax["tasmax"])
             # Intensity is a period-wide percentile
             intensity = _calculate_climate_intensity(
                 tasmax_data,
@@ -1213,15 +1223,15 @@ def _extreme_heat_index(
     return extreme_heat_index
 
 
-#### EXTREME COLD
+#### COLD WEATHER
 
-def _extreme_cold_index(
+def _cold_weather_index(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame,
 ) -> gpd.GeoDataFrame:
-    """Calculate extreme cold index using low temperature intensity and frequency."""
-    LOG.info("Calculating extreme cold index...")
-    extreme_cold_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+    """Calculate cold weather index using low temperature intensity and frequency."""
+    LOG.info("Calculating cold weather index...")
+    cold_weather_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
     for scenario in definitions.Scenarios:
         LOG.info("Processing scenario: %s", scenario)
         with (
@@ -1233,12 +1243,12 @@ def _extreme_cold_index(
             ) as tasmax,
         ):
             # TODO (DJ): Retain all aggregations in final dataset, e.g. 1st percentile
-            tasmin_data = tasmin["tasmin"] - _KELVIN_TO_CELSIUS_OFFSET
-            tasmax_data = tasmax["tasmax"] - _KELVIN_TO_CELSIUS_OFFSET
+            tasmin_data = _convert_kelvin_to_celsius(tasmin["tasmin"])
+            tasmax_data = _convert_kelvin_to_celsius(tasmax["tasmax"])
             # Intensity is a period-wide percentile
             intensity = _calculate_climate_intensity(
                 tasmin_data,
-                quantile=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.get_intensity_quantile(),
+                quantile=definitions.ExtremeWeatherSubHazards.COLD_WEATHER.get_intensity_quantile(),
             )
             # Frequency is annualised, then averaged across the 20 year period
             # Want to calculate frost days, when min temp doesn't exceed 0°C
@@ -1246,8 +1256,8 @@ def _extreme_cold_index(
             frost_frequency = _calculate_threshold_frequency(
                 tasmin_data,
                 thresholds={
-                    definitions.ExtremeColdSubHazards.FROST_DAY.frequency:
-                        definitions.ExtremeColdSubHazards.FROST_DAY.get_frequency_threshold(),
+                    definitions.ColdWeatherSubHazards.FROST_DAY.frequency:
+                        definitions.ColdWeatherSubHazards.FROST_DAY.get_frequency_threshold(),
                 },
                 comparison="below",
             )
@@ -1255,8 +1265,8 @@ def _extreme_cold_index(
             icing_frequency = _calculate_threshold_frequency(
                 tasmax_data,
                 thresholds={
-                    definitions.ExtremeColdSubHazards.ICING_DAY.frequency:
-                        definitions.ExtremeColdSubHazards.ICING_DAY.get_frequency_threshold(),
+                    definitions.ColdWeatherSubHazards.ICING_DAY.frequency:
+                        definitions.ColdWeatherSubHazards.ICING_DAY.get_frequency_threshold(),
                 },
                 comparison="below",
             )
@@ -1265,96 +1275,96 @@ def _extreme_cold_index(
 
             tasmin_agg = xr.Dataset(
                 data_vars={
-                    definitions.ExtremeWeatherSubHazards.EXTREME_COLD.intensity: intensity,
-                    definitions.ExtremeColdSubHazards.FROST_DAY.frequency:
-                    frequency[definitions.ExtremeColdSubHazards.FROST_DAY.frequency],
-                    definitions.ExtremeColdSubHazards.ICING_DAY.frequency:
-                    frequency[definitions.ExtremeColdSubHazards.ICING_DAY.frequency],
+                    definitions.ExtremeWeatherSubHazards.COLD_WEATHER.intensity: intensity,
+                    definitions.ColdWeatherSubHazards.FROST_DAY.frequency:
+                    frequency[definitions.ColdWeatherSubHazards.FROST_DAY.frequency],
+                    definitions.ColdWeatherSubHazards.ICING_DAY.frequency:
+                    frequency[definitions.ColdWeatherSubHazards.ICING_DAY.frequency],
                 }
             )
 
             tasmin_agg = _combine_climate_variables(
                 tasmin_agg,
                 variable_weights={
-                    definitions.ExtremeColdSubHazards.FROST_DAY.frequency:
-                    definitions.ExtremeColdSubHazards.FROST_DAY.get_weight(),
-                    definitions.ExtremeColdSubHazards.ICING_DAY.frequency:
-                    definitions.ExtremeColdSubHazards.ICING_DAY.get_weight(),
+                    definitions.ColdWeatherSubHazards.FROST_DAY.frequency:
+                    definitions.ColdWeatherSubHazards.FROST_DAY.get_weight(),
+                    definitions.ColdWeatherSubHazards.ICING_DAY.frequency:
+                    definitions.ColdWeatherSubHazards.ICING_DAY.get_weight(),
                 },
-                output_name=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.frequency,
+                output_name=definitions.ExtremeWeatherSubHazards.COLD_WEATHER.frequency,
             )
 
             tasmin_classified = _threshold_classify(
                 tasmin_agg,
-                thresholds=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.get_thresholds(),
+                thresholds=definitions.ExtremeWeatherSubHazards.COLD_WEATHER.get_thresholds(),
                 comparison={
                     definitions.ClimateExposureTypes.INTENSITY: "below",
                     definitions.ClimateExposureTypes.FREQUENCY: "above",
                 },
             )
 
-            extreme_cold_index_ds = ccra_matrix_calculate(
+            cold_weather_index_ds = ccra_matrix_calculate(
                 tasmin_classified,
                 matrix_variables=[
-                    definitions.ExtremeWeatherSubHazards.EXTREME_COLD.intensity,
-                    definitions.ExtremeWeatherSubHazards.EXTREME_COLD.frequency
+                    definitions.ExtremeWeatherSubHazards.COLD_WEATHER.intensity,
+                    definitions.ExtremeWeatherSubHazards.COLD_WEATHER.frequency
                 ],
                 composite_range=(1, 5),
-                output_name=definitions.ExtremeWeatherSubHazards.EXTREME_COLD.likelihood
+                output_name=definitions.ExtremeWeatherSubHazards.COLD_WEATHER.likelihood
             )
 
-        extreme_cold_index_df = extreme_cold_index_ds.to_dataframe().reset_index()
+        cold_weather_index_df = cold_weather_index_ds.to_dataframe().reset_index()
 
-        extreme_cold_index_df[definitions.GEOMETRY_COL] = [
+        cold_weather_index_df[definitions.GEOMETRY_COL] = [
             cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
             for x, y in zip(
-                extreme_cold_index_df[definitions.ClimateDimensions.X],
-                extreme_cold_index_df[definitions.ClimateDimensions.Y],
+                cold_weather_index_df[definitions.ClimateDimensions.X],
+                cold_weather_index_df[definitions.ClimateDimensions.Y],
                 strict=False
             )
         ]
 
-        extreme_cold_index_gdf = gpd.GeoDataFrame(
-            extreme_cold_index_df,
+        cold_weather_index_gdf = gpd.GeoDataFrame(
+            cold_weather_index_df,
             geometry=definitions.GEOMETRY_COL,
             crs=definitions.BNG_CRS
         )
 
-        extreme_cold_index_gdf = extreme_cold_index_gdf.drop(
+        cold_weather_index_gdf = cold_weather_index_gdf.drop(
             columns=[
                 definitions.ClimateDimensions.X,
                 definitions.ClimateDimensions.Y,
                 # TODO (DJ): Consider keeping all calculation contributing columns
-                definitions.ExtremeColdSubHazards.FROST_DAY.frequency,
-                definitions.ExtremeColdSubHazards.ICING_DAY.frequency
+                definitions.ColdWeatherSubHazards.FROST_DAY.frequency,
+                definitions.ColdWeatherSubHazards.ICING_DAY.frequency
             ],
             errors="ignore"
         )
 
-        extreme_cold_index_gdf = extreme_cold_index_gdf[
-            extreme_cold_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
+        cold_weather_index_gdf = cold_weather_index_gdf[
+            cold_weather_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
         ]
 
-        extreme_cold_index_gdf = _iterative_spatial_infilling(
-            extreme_cold_index_gdf,
+        cold_weather_index_gdf = _iterative_spatial_infilling(
+            cold_weather_index_gdf,
             variables=[
-                definitions.ExtremeWeatherSubHazards.EXTREME_COLD.intensity,
-                definitions.ExtremeWeatherSubHazards.EXTREME_COLD.frequency,
-                definitions.ExtremeWeatherSubHazards.EXTREME_COLD.likelihood
+                definitions.ExtremeWeatherSubHazards.COLD_WEATHER.intensity,
+                definitions.ExtremeWeatherSubHazards.COLD_WEATHER.frequency,
+                definitions.ExtremeWeatherSubHazards.COLD_WEATHER.likelihood
             ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
-        extreme_cold_index_gdf.columns = [
+        cold_weather_index_gdf.columns = [
             f"{col}_{scenario}"
-            for col in extreme_cold_index_gdf.columns
+            for col in cold_weather_index_gdf.columns
             if col != definitions.GEOMETRY_COL
         ] + [definitions.GEOMETRY_COL]
 
-        if extreme_cold_index.empty:
-            extreme_cold_index = extreme_cold_index_gdf.copy()
+        if cold_weather_index.empty:
+            cold_weather_index = cold_weather_index_gdf.copy()
         else:
-            extreme_cold_index = extreme_cold_index.merge(
-                extreme_cold_index_gdf,
+            cold_weather_index = cold_weather_index.merge(
+                cold_weather_index_gdf,
                 on=[definitions.GEOMETRY_COL],
                 how="inner",
                 validate="one_to_one"
@@ -1362,33 +1372,33 @@ def _extreme_cold_index(
 
 
     _validate_index(
-        extreme_cold_index,
+        cold_weather_index,
         index_vars=[
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.intensity,
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.frequency,
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.likelihood
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.intensity,
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.frequency,
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.likelihood
         ],
         feature_range=(1, 5)
     )
 
     _audit_index(
-        extreme_cold_index,
+        cold_weather_index,
         index_vars=[
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.intensity,
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.frequency,
-            definitions.ExtremeWeatherSubHazards.EXTREME_COLD.likelihood
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.intensity,
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.frequency,
+            definitions.ExtremeWeatherSubHazards.COLD_WEATHER.likelihood
         ],
-        out_path=config.paths.extreme_cold_audit,
+        out_path=config.paths.cold_weather_audit,
         feature_range=(1, 5),
-        cmap_column=definitions.ExtremeWeatherSubHazards.EXTREME_COLD,
+        cmap_column=definitions.ExtremeWeatherSubHazards.COLD_WEATHER,
     )
 
-    extreme_cold_index.to_file(
-        config.paths.extreme_cold_index_model_interim_output,
+    cold_weather_index.to_file(
+        config.paths.cold_weather_index_model_interim_output,
         driver="GPKG"
     )
 
-    return extreme_cold_index
+    return cold_weather_index
 
 #### DROUGHT
 
@@ -1415,10 +1425,9 @@ def _drought_index(
                 config.paths.chess_scape_model_input("pr", scenario)
             ) as precipitation,
         ):
-            tasmin_da = tasmin["tasmin"] - _KELVIN_TO_CELSIUS_OFFSET
-            tasmax_da = tasmax["tasmax"] - _KELVIN_TO_CELSIUS_OFFSET
-            # Convert from kg m-2 s-1 to mm/day
-            precipitation_da = precipitation["pr"] * _SECONDS_TO_DAYS_MULTIPLIER
+            tasmin_da = _convert_kelvin_to_celsius(tasmin["tasmin"])
+            tasmax_da = _convert_kelvin_to_celsius(tasmax["tasmax"])
+            precipitation_da = _convert_precip_to_mm_per_day(precipitation["pr"])
 
             # TODO (DJ): Check that distribution stays the same for future scenarios
             spei_da, spei_fitting_params = _calculate_spei(
@@ -1587,8 +1596,8 @@ def _calculate_spei(
     tasmax: xr.DataArray,
     precipitation: xr.DataArray,
     scenario: definitions.Scenarios,
-    spei_fitting_params: dict | None
-) -> tuple[xr.DataArray, dict[str, float]]:
+    spei_fitting_params: xr.DataArray | None
+) -> tuple[xr.DataArray, xr.DataArray]:
     """Calculate the Standardized Precipitation-Evapotranspiration Index (SPEI)."""
     tasmin_da = _convert_to_gregorian_calendar(tasmin)
     tasmax_da = _convert_to_gregorian_calendar(tasmax)
@@ -1626,17 +1635,36 @@ def _calculate_spei(
         dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X)
     )
 
-    lat_da = np.deg2rad(lat_da)
-    pet = pyet.hargreaves(
-        tmean=tasmean_da,
+    # TODO (DJ): Test and interrogate functionality for calculating PET with xclim
+    lat_da.attrs["units"] = "degrees_north"
+    tasmean_da.attrs["units"] = "degC"
+    tasmin_da.attrs["units"] = "degC"
+    tasmax_da.attrs["units"] = "degC"
+    precipitation_da.attrs["units"] = "mm d-1"
+
+    pet = xclim.indicators.convert.potential_evapotranspiration(
         tmax=tasmax_da,
         tmin=tasmin_da,
+        tas=tasmean_da,
         lat=lat_da,
+        method="hargreaves85",
     )
+    pet = xclim.core.units.convert_units_to(pet, "mm d-1")
 
     # Calculate SPEI
-    monthly_precipitation = precipitation_da.resample(time="MS").sum()
-    monthly_pet = pet.resample(time="MS").sum()
+    climatic_water_balance = precipitation_da - pet
+    climatic_water_balance.attrs["units"] = "mm d-1"
+    monthly_climatic_water_balance = (
+        climatic_water_balance
+        .resample(time="MS")
+        .sum(skipna=True, min_count=1)
+    )
+
+    calibration_years = scenario.get_chess_scape_params()
+    calibration_period = slice(
+        f"{calibration_years['start_year']}-01-01",
+        f"{calibration_years['end_year']}-12-31",
+    )
     if spei_fitting_params is None:
         if scenario != definitions.Scenarios.CURRENT:
             raise ValueError(
@@ -1644,41 +1672,27 @@ def _calculate_spei(
                 "before processing future scenarios."
             )
 
-        # For fitting, match preprocessing done by climate indices spei function in indices.py
-        monthly_precipitation_for_fit = xr.where(
-            monthly_precipitation < 0,
-            0,
-            monthly_precipitation,
+        calibration_wb = monthly_climatic_water_balance.sel(
+            {definitions.ClimateDimensions.TIME: calibration_period}
         )
-        climatic_water_balance_for_fit = (
-            monthly_precipitation_for_fit - monthly_pet
-        ) + 1000.0 # Ensures positive values for fitting the gamma distribution
-        # TODO (DJ): Fix logging issue arising from using climate_indices
-        spei_fit = climate_indices.drought.fit_diagnostics(
-            values=climatic_water_balance_for_fit,
-            scale=_DROUGHT_ACCUMULATION_PERIOD_MONTHS,
-            distribution=climate_indices.compute.Distribution.gamma,
-            periodicity=climate_indices.compute.Periodicity.monthly,
-            calibration_year_initial=scenario.get_chess_scape_params()["start_year"],
-            calibration_year_final=scenario.get_chess_scape_params()["end_year"],
-            time_dim=definitions.ClimateDimensions.TIME
+        spei_fitting_params = xclim.compute.stats.standardized_index_fit_params(
+            da=calibration_wb,
+            freq=None, # Skip frequency resampling
+            window=_DROUGHT_ACCUMULATION_PERIOD_MONTHS, # Rolling accumulation window
+            dist="fisk", # Optimal for SPEI calculations
+            method="ML", # Maximum likelihood estimation of parameters
         )
-        spei_fitting_params = {
-            "alpha": spei_fit["alpha"],
-            "beta": spei_fit["beta"],
-            "prob_zero": spei_fit["prob_zero"],
-        }
 
-    return climate_indices.drought.spei(
-        precips_mm = monthly_precipitation,
-        pet_mm = monthly_pet,
-        scale = _DROUGHT_ACCUMULATION_PERIOD_MONTHS,
-        distribution=climate_indices.compute.Distribution.gamma,
-        periodicity=climate_indices.compute.Periodicity.monthly,
-        calibration_year_initial=definitions.Scenarios.CURRENT.get_chess_scape_params()["start_year"],
-        calibration_year_final=definitions.Scenarios.CURRENT.get_chess_scape_params()["end_year"],
-        fitting_params=spei_fitting_params,
-    ), spei_fitting_params
+    spei = xclim.indicators.atmos.standardized_precipitation_evapotranspiration_index(
+        wb=monthly_climatic_water_balance,
+        params=spei_fitting_params,
+        freq=None, # Skip frequency resampling
+        window=_DROUGHT_ACCUMULATION_PERIOD_MONTHS, # Rolling accumulation window
+        dist="fisk", # Optimal for SPEI calculations
+        method="ML", # Maximum likelihood estimation of parameters
+    )["spei"]
+
+    return spei, spei_fitting_params
 
 
 
@@ -1689,6 +1703,7 @@ def _storm_index(
     boundary: gpd.GeoDataFrame
 ) -> gpd.GeoDataFrame:
     """Calculate storm index using."""
+    LOG.info("Calculating storm index.")
     storm_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
 
     for scenario in definitions.Scenarios:
@@ -1764,9 +1779,165 @@ def _storm_index(
                 output_name=definitions.StormSubHazards.PRECIPITATION.likelihood
             )
 
-            
+            wind_intensity = _calculate_climate_intensity(
+                climate_data=wind_da,
+                quantile=definitions.ExtremeWeatherSubHazards.STORM.get_intensity_quantile(),
+            )
 
-            LOG.info("Placeholder")
+            wind_frequency = _calculate_threshold_frequency(
+                climate_data=wind_da,
+                thresholds={
+                    definitions.StormSubHazards.WINDY_DAY.frequency:
+                        definitions.StormSubHazards.WINDY_DAY.get_frequency_threshold(),
+                    definitions.StormSubHazards.VERY_WINDY_DAY.frequency:
+                        definitions.StormSubHazards.VERY_WINDY_DAY.get_frequency_threshold()
+                },
+                comparison="above"
+            )
+
+            wind_agg = xr.Dataset(
+                data_vars={
+                    definitions.StormSubHazards.WIND.intensity:
+                        wind_intensity,
+                    definitions.StormSubHazards.WINDY_DAY.frequency:
+                        wind_frequency[definitions.StormSubHazards.WINDY_DAY.frequency],
+                    definitions.StormSubHazards.VERY_WINDY_DAY.frequency:
+                        wind_frequency[definitions.StormSubHazards.VERY_WINDY_DAY.frequency],
+                }
+            )
+
+            wind_agg = _combine_climate_variables(
+                wind_agg,
+                variable_weights={
+                    definitions.StormSubHazards.WINDY_DAY.frequency:
+                        definitions.StormSubHazards.WINDY_DAY.get_weight(),
+                    definitions.StormSubHazards.VERY_WINDY_DAY.frequency:
+                     definitions.StormSubHazards.VERY_WINDY_DAY.get_weight(),
+                },
+                output_name=definitions.StormSubHazards.WIND.frequency,
+            )
+
+            # Combine into single wind index
+            wind_classified = _threshold_classify(
+                wind_agg,
+                thresholds=definitions.StormSubHazards.WIND.get_thresholds(),
+                comparison={
+                    definitions.ClimateExposureTypes.INTENSITY: "above",
+                    definitions.ClimateExposureTypes.FREQUENCY: "above",
+                }
+            )
+
+            wind_index_ds = ccra_matrix_calculate(
+                wind_classified,
+                matrix_variables=[
+                    definitions.StormSubHazards.WIND.intensity,
+                    definitions.StormSubHazards.WIND.frequency
+                ],
+                # TODO (DJ): Consider whether this should be (1, 25) so we don't lose
+                # information too early
+                composite_range=(1, 5),
+                output_name=definitions.StormSubHazards.WIND.likelihood
+            )
+
+            storm_index_ds = xr.Dataset(
+                data_vars={
+                    definitions.StormSubHazards.PRECIPITATION.likelihood:
+                        precipitation_index_ds[definitions.StormSubHazards.PRECIPITATION.likelihood],
+                    definitions.StormSubHazards.WIND.likelihood:
+                        wind_index_ds[definitions.StormSubHazards.WIND.likelihood],
+                }
+            )
+
+            storm_index_ds = ccra_matrix_calculate(
+                storm_index_ds,
+                matrix_variables=[
+                    definitions.StormSubHazards.PRECIPITATION.likelihood,
+                    definitions.StormSubHazards.WIND.likelihood
+                ],
+                composite_range=(1, 5),
+                output_name=definitions.ExtremeWeatherSubHazards.STORM.likelihood
+            )
+
+        storm_index_df = storm_index_ds.to_dataframe().reset_index()
+
+        storm_index_df[definitions.GEOMETRY_COL] = [
+            cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
+            for x, y in zip(
+                storm_index_df[definitions.ClimateDimensions.X],
+                storm_index_df[definitions.ClimateDimensions.Y],
+                strict=False
+            )
+        ]
+
+        storm_index_gdf = gpd.GeoDataFrame(
+            storm_index_df,
+            geometry=definitions.GEOMETRY_COL,
+            crs=definitions.BNG_CRS
+        )
+
+        storm_index_gdf = storm_index_gdf.drop(
+            columns=[
+                definitions.ClimateDimensions.X,
+                definitions.ClimateDimensions.Y,
+            ],
+            errors="ignore"
+        )
+
+        storm_index_gdf = storm_index_gdf[
+            storm_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
+        ]
+
+        storm_index_gdf = _iterative_spatial_infilling(
+                storm_index_gdf,
+                variables=[
+                    definitions.StormSubHazards.PRECIPITATION.likelihood,
+                    definitions.StormSubHazards.WIND.likelihood,
+                    definitions.ExtremeWeatherSubHazards.STORM.likelihood
+                ],
+        ).round() # Round averaged values to nearest int, rounding down when exactly halfway
+
+        storm_index_gdf.columns = [
+            f"{col}_{scenario}"
+            for col in storm_index_gdf.columns
+            if col != definitions.GEOMETRY_COL
+        ] + [definitions.GEOMETRY_COL]
+
+        if storm_index.empty:
+            storm_index = storm_index_gdf.copy()
+        else:
+            storm_index = storm_index.merge(
+                storm_index_gdf,
+                on=[definitions.GEOMETRY_COL],
+                how="inner",
+                validate="one_to_one"
+            )
+
+    _validate_index(
+        storm_index,
+        index_vars=[
+            definitions.StormSubHazards.PRECIPITATION.likelihood,
+            definitions.StormSubHazards.WIND.likelihood,
+            definitions.ExtremeWeatherSubHazards.STORM.likelihood
+        ],
+        feature_range=(1, 5)
+    )
+
+    _audit_index(
+        storm_index,
+        index_vars=[
+            definitions.StormSubHazards.PRECIPITATION.likelihood,
+            definitions.StormSubHazards.WIND.likelihood,
+            definitions.ExtremeWeatherSubHazards.STORM.likelihood
+        ],
+        out_path=config.paths.storm_audit,
+        feature_range=(1, 5),
+        cmap_column=definitions.ExtremeWeatherSubHazards.STORM,
+    )
+
+    storm_index.to_file(
+        config.paths.storm_index_model_interim_output,
+        driver="GPKG"
+    )
 
     return storm_index
 

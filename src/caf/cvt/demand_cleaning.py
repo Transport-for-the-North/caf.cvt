@@ -119,9 +119,15 @@ def _map_freight_networks(
     )
 
     os_freight_network_demand[
-        [f"demand_{definitions.Scenarios.CURRENT}", f"demand_{definitions.Scenarios.FUTURE_2DEG}"]
+        [
+            f"demand_{definitions.Scenarios.CURRENT}",
+            f"demand_{definitions.Scenarios.FUTURE_2DEG}"
+        ]
     ] = os_freight_network_demand[
-        [f"demand_{definitions.Scenarios.CURRENT}", f"demand_{definitions.Scenarios.FUTURE_2DEG}"]
+        [
+            f"demand_{definitions.Scenarios.CURRENT}",
+            f"demand_{definitions.Scenarios.FUTURE_2DEG}"
+        ]
     ].fillna(0)
     return os_freight_network_demand.drop(columns=["index_right"])
 

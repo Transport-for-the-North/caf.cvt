@@ -80,7 +80,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
     """Column definitions for extreme weather subhazard layers."""
 
     EXTREME_HEAT = "extreme_heat"
-    EXTREME_COLD = "extreme_cold"
+    COLD_WEATHER = "cold_weather"
     DROUGHT = "drought"
     STORM = "storm"
 
@@ -88,7 +88,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
         """Return the appropriate colormap for a given extreme weather subhazard column."""
         return {
             ExtremeWeatherSubHazards.EXTREME_HEAT: ColourMaps.REDS,
-            ExtremeWeatherSubHazards.EXTREME_COLD: ColourMaps.BLUES,
+            ExtremeWeatherSubHazards.COLD_WEATHER: ColourMaps.BLUES,
             ExtremeWeatherSubHazards.DROUGHT: ColourMaps.ORANGES,
             ExtremeWeatherSubHazards.STORM: ColourMaps.BLUES,
         }[self]
@@ -115,7 +115,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
                     5: 8.0
                 }
             },
-            ExtremeWeatherSubHazards.EXTREME_COLD: {
+            ExtremeWeatherSubHazards.COLD_WEATHER: {
                 ClimateExposureTypes.INTENSITY: {
                     1: 2.0, # Intensity ranges from -1.58 to -3.73 for current climate
                     2: 1.0, # 0.8 to -2.7 for 2 degree climate
@@ -170,7 +170,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
         """Return the intensity quantile for storm subhazard."""
         return {
             ExtremeWeatherSubHazards.EXTREME_HEAT: 0.99,
-            ExtremeWeatherSubHazards.EXTREME_COLD: 0.01,
+            ExtremeWeatherSubHazards.COLD_WEATHER: 0.01,
             ExtremeWeatherSubHazards.DROUGHT: 0.01,
             ExtremeWeatherSubHazards.STORM: 0.99
         }[self]
@@ -300,28 +300,28 @@ class ExtremeHeatSubHazards(RiskColumn):
         }[self]
 
 
-class ExtremeColdSubHazards(RiskColumn):
-    """Column definitions for extreme cold subhazard layers."""
+class ColdWeatherSubHazards(RiskColumn):
+    """Column definitions for cold weather subhazard layers."""
 
     FROST_DAY = "frost_day"
     ICING_DAY = "icing_day"
 
     def get_cmap(self) -> ColourMaps:
-        """Return extreme cold colourmap."""
+        """Return cold weather colourmap."""
         return ColourMaps.BLUES
 
     def get_weight(self) -> float:
-        """Return the weights for extreme cold subhazard layers."""
+        """Return the weights for cold weather subhazard layers."""
         return {
-            ExtremeColdSubHazards.FROST_DAY: 1.0,
-            ExtremeColdSubHazards.ICING_DAY: 2.0,
+            ColdWeatherSubHazards.FROST_DAY: 1.0,
+            ColdWeatherSubHazards.ICING_DAY: 2.0,
         }[self]
 
     def get_frequency_threshold(self) -> float:
-        """Return the frequency threshold for an extreme cold subhazard."""
+        """Return the frequency threshold for a cold weather subhazard."""
         return {
-            ExtremeColdSubHazards.FROST_DAY: 0.0,
-            ExtremeColdSubHazards.ICING_DAY: 0.0,
+            ColdWeatherSubHazards.FROST_DAY: 0.0,
+            ColdWeatherSubHazards.ICING_DAY: 0.0,
         }[self]
 
 
@@ -361,6 +361,8 @@ class StormSubHazards(RiskColumn):
     R20MM = "R20MM"
 
     WIND = "wind"
+    WINDY_DAY = "windy_day"
+    VERY_WINDY_DAY = "very_windy_day"
 
     def get_cmap(self) -> ColourMaps:
         """Return storm colourmap."""
@@ -371,6 +373,8 @@ class StormSubHazards(RiskColumn):
         return {
             StormSubHazards.R10MM: 1.0,
             StormSubHazards.R20MM: 2.0,
+            StormSubHazards.WINDY_DAY: 1.0,
+            StormSubHazards.VERY_WINDY_DAY: 2.0,
         }[self]
 
     def get_frequency_threshold(self) -> float:
@@ -378,6 +382,8 @@ class StormSubHazards(RiskColumn):
         return {
             StormSubHazards.R10MM: 10.0,
             StormSubHazards.R20MM: 20.0,
+            StormSubHazards.WINDY_DAY: 8.0,
+            StormSubHazards.VERY_WINDY_DAY: 10.0,
         }[self]
 
 
@@ -402,18 +408,18 @@ class StormSubHazards(RiskColumn):
             },
             StormSubHazards.WIND: {
                 ClimateExposureTypes.INTENSITY: {
-                    1: 0.0,
-                    2: 0.0,
-                    3: 0.0,
-                    4: 0.0,
-                    5: 0.0,
+                    1: 8.0,
+                    2: 9.0,
+                    3: 10.0,
+                    4: 11.0,
+                    5: 12.0,
                 },
                 ClimateExposureTypes.FREQUENCY: {
-                    1: 0.0,
-                    2: 0.0,
-                    3: 0.0,
-                    4: 0.0,
-                    5: 0.0,
+                    1: 4.0,
+                    2: 8.0,
+                    3: 12.0,
+                    4: 16.0,
+                    5: 20.0,
                 }
             }
         }[self]
