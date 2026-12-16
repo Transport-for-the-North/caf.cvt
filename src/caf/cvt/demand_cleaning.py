@@ -76,7 +76,7 @@ def clean_model_rail_demand(
     if (missing := network_links[definitions.ModelRailCols.DEMAND].isna()).any():
         if missing.all():
             raise ValueError("No link demand found")
-        warnings.warn("Bigfoot warning: Missing links in demand data.", stacklevel=2)
+        warnings.warn("Sasquatch warning: Missing links in demand data.", stacklevel=2)
     return network_links
 
 

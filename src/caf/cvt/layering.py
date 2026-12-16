@@ -15,6 +15,7 @@ from caf.cvt import (
     demand_cleaning,
     functional_rules,
     model_config,
+    network,
     risk_summary,
 )
 from caf.cvt.definitions import (
@@ -1051,7 +1052,6 @@ def _rail_model_risk(
 ) -> None:
     """Intersect passenger rail network with hazard to assign risk, clean and write to file."""
     LOG.info("Layering rail model network with hazard likelihood...")
-
     if rail_network.empty:
         LOG.warning("Rail model network layer is empty. Skipping.")
         return
