@@ -8,9 +8,6 @@ import pydantic
 
 from caf.cvt.definitions import (
     AssetTypes,
-    ColdWeatherSubHazards,
-    DroughtSubHazards,
-    ExtremeHeatSubHazards,
     ExtremeWeatherSubHazards,
     FloodingSubHazards,
     GroundStabilitySubHazards,
@@ -19,7 +16,6 @@ from caf.cvt.definitions import (
     OSRoadStructure,
     RiskColumn,
     Scenarios,
-    StormSubHazards,
 )
 
 ### CONFIG SET UP
@@ -1099,7 +1095,7 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
         )
 
 
-class MainExtremeWeatherWeightsConfig(ctk.BaseConfig):
+class ExtremeWeatherWeightsConfig(ctk.BaseConfig):
     """Weights for extreme weather sub-hazards."""
 
     extreme_heat: float = 0.25
@@ -1156,7 +1152,7 @@ class GroundStabilityWeightsConfig(ctk.BaseConfig):
 class MainHazardWeightsConfig(ctk.BaseConfig):
     """Weights for main hazard indices."""
 
-    extreme_weather: MainExtremeWeatherWeightsConfig
+    extreme_weather: ExtremeWeatherWeightsConfig
     flooding: FloodingWeightsConfig
     ground_stability: GroundStabilityWeightsConfig
 
@@ -1164,7 +1160,7 @@ class MainHazardWeightsConfig(ctk.BaseConfig):
         self, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return sub-hazard weights for a main hazard."""
-        extreme_weather = cast("MainExtremeWeatherWeightsConfig", self.extreme_weather)  # pylint: disable=no-member
+        extreme_weather = cast("ExtremeWeatherWeightsConfig", self.extreme_weather)  # pylint: disable=no-member
         flooding = cast("FloodingWeightsConfig", self.flooding)  # pylint: disable=no-member
         ground_stability = cast("GroundStabilityWeightsConfig", self.ground_stability)  # pylint: disable=no-member
         mapping: dict[MainHazards, dict[RiskColumn, float]] = {
@@ -1175,96 +1171,6 @@ class MainHazardWeightsConfig(ctk.BaseConfig):
         }
         return mapping[main_hazard]
 
-
-class ExtremeHeatWeightsConfig(ctk.BaseConfig):
-    """Weights for the extreme heat index."""
-
-    max_temp_summer: float = 0.5
-    hot_summer_days: float = 0.25
-    extreme_summer_days: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            ExtremeHeatSubHazards.MAX_TEMP_SUMMER: self.max_temp_summer,
-            ExtremeHeatSubHazards.HOT_SUMMER_DAYS: self.hot_summer_days,
-            ExtremeHeatSubHazards.EXTREME_SUMMER_DAYS: self.extreme_summer_days,
-        }
-
-
-class ColdWeatherWeightsConfig(ctk.BaseConfig):
-    """Weights for the cold weather index."""
-
-    min_temp_winter: float = 0.5
-    frost_days: float = 0.25
-    icing_days: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            ColdWeatherSubHazards.MIN_TEMP_WINTER: self.min_temp_winter,
-            ColdWeatherSubHazards.FROST_DAYS: self.frost_days,
-            ColdWeatherSubHazards.ICING_DAYS: self.icing_days,
-        }
-
-
-class DroughtWeightsConfig(ctk.BaseConfig):
-    """Weights for the drought index."""
-
-    drought_severity_index: float = 0.75
-    precip_summer: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            DroughtSubHazards.DROUGHT_SEVERITY_INDEX: self.drought_severity_index,
-            DroughtSubHazards.PRECIP_SUMMER: self.precip_summer,
-        }
-
-
-class StormWeightsConfig(ctk.BaseConfig):
-    """Weights for the storm index."""
-
-    wind_speed: float = 0.3
-    exceedance_days: float = 0.2
-    precip_winter: float = 0.15
-    rain_days: float = 0.15
-    wind_driven_rain_index: float = 0.2
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            StormSubHazards.WIND_SPEED: self.wind_speed,
-            StormSubHazards.EXCEEDANCE_DAYS: self.exceedance_days,
-            StormSubHazards.PRECIP_WINTER: self.precip_winter,
-            StormSubHazards.RAIN_DAYS: self.rain_days,
-            StormSubHazards.WIND_DRIVEN_RAIN_INDEX: self.wind_driven_rain_index,
-        }
-
-
-class ExtremeWeatherSubHazardWeightsConfig(ctk.BaseConfig):
-    """Weights for extreme weather sub-hazard indices."""
-
-    extreme_heat: ExtremeHeatWeightsConfig
-    cold_weather: ColdWeatherWeightsConfig
-    drought: DroughtWeightsConfig
-    storm: StormWeightsConfig
-
-    def for_sub_hazard(
-        self, sub_hazard: ExtremeWeatherSubHazards
-    ) -> dict[RiskColumn, float]:
-        """Return variable weights for an extreme weather sub-hazard."""
-        extreme_heat = cast("ExtremeHeatWeightsConfig", self.extreme_heat)  # pylint: disable=no-member
-        cold_weather = cast("ColdWeatherWeightsConfig", self.cold_weather)  # pylint: disable=no-member
-        drought = cast("DroughtWeightsConfig", self.drought)  # pylint: disable=no-member
-        storm = cast("StormWeightsConfig", self.storm)  # pylint: disable=no-member
-        mapping: dict[ExtremeWeatherSubHazards, dict[RiskColumn, float]] = {
-            ExtremeWeatherSubHazards.EXTREME_HEAT: extreme_heat.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherSubHazards.COLD_WEATHER: cold_weather.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherSubHazards.DROUGHT: drought.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherSubHazards.STORM: storm.as_mapping(),  # pylint: disable=no-member
-        }
-        return mapping[sub_hazard]
 
 
 class RailExtremeWeatherWeightsConfig(ctk.BaseConfig):
@@ -1295,7 +1201,6 @@ class WeightConfig(ctk.BaseConfig):
     """Configuration for model hazard and index weights."""
 
     main_hazard: MainHazardWeightsConfig
-    extreme_weather_sub_hazard: ExtremeWeatherSubHazardWeightsConfig
     asset_hazard_overrides: AssetHazardWeightOverridesConfig
 
     def main_hazard_weights(
@@ -1305,15 +1210,6 @@ class WeightConfig(ctk.BaseConfig):
         configured_main_hazard = cast("MainHazardWeightsConfig", self.main_hazard)  # pylint: disable=no-member
         return configured_main_hazard.for_main_hazard(main_hazard)  # pylint: disable=no-member
 
-    def extreme_weather_sub_hazard_weights(
-        self, sub_hazard: ExtremeWeatherSubHazards
-    ) -> dict[RiskColumn, float]:
-        """Return variable weights for an extreme weather sub-hazard index."""
-        configured_sub_hazards = cast(
-            "ExtremeWeatherSubHazardWeightsConfig",
-            self.extreme_weather_sub_hazard,  # pylint: disable=no-member
-        )
-        return configured_sub_hazards.for_sub_hazard(sub_hazard)  # pylint: disable=no-member
 
     def asset_hazard_weights(
         self, asset_type: AssetTypes, main_hazard: MainHazards

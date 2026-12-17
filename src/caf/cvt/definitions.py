@@ -131,7 +131,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
                     5: 8.0
                 }
             },
-            ExtremeWeatherSubHazards.DROUGHT: { # PLACEHOLDER
+            ExtremeWeatherSubHazards.DROUGHT: {
                 ClimateExposureTypes.INTENSITY: {
                     1: -2.0,
                     2: -2.2,
@@ -147,7 +147,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
                     5: 1.4
                 }
             },
-            ExtremeWeatherSubHazards.STORM: { # PLACEHOLDER
+            ExtremeWeatherSubHazards.STORM: {
                 ClimateExposureTypes.INTENSITY: {
                     1: 2.0,
                     2: 1.0,

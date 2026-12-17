@@ -204,7 +204,6 @@ def _read_clean_chess_scape_file(
                 cleaned = (
                     data
                     .where(data != sentinel)
-                    .drop_vars(["lat", "lon"], errors="ignore")
                 )
                 # Ruff prefers notna() to notnull(), but notna() unavailable for xr.DataArray
                 valid_cells = cleaned.notnull().any(dim=definitions.ClimateDimensions.TIME)  # noqa: PD004

@@ -684,7 +684,9 @@ def _normalise_total_demand(
     noham: pd.DataFrame, feature_range: tuple[int, int]
 ) -> pd.DataFrame:
     """Normalise NoHAM demand across all user classes combined."""
-    pairs = [(f"all_vehs_total_{Scenarios.CURRENT}", f"all_vehs_total_{Scenarios.FUTURE_2DEG}")]
+    pairs = [
+        (f"all_vehs_total_{Scenarios.CURRENT}", f"all_vehs_total_{Scenarios.FUTURE_2DEG}")
+    ]
     noham = functional_rules.min_max_scaling_pair(noham, pairs, feature_range)
     return noham.rename(
         columns={
@@ -707,7 +709,7 @@ def _calculate_noham_risk(noham: pd.DataFrame, user_classes: list[str]) -> pd.Da
 
     for scenario in Scenarios:
         hazard_component = sum(
-            noham[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
+            noham[f"{risk_col}_{scenario}"] * risk_weights[str(risk_col)]
             for risk_col in risk_cols
         )
         for uc in user_classes:
@@ -837,7 +839,7 @@ def _calculate_model_road_risk(
 
     for scenario in Scenarios:
         hazard_component = sum(
-            model_road_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
+            model_road_risk[f"{risk_col}_{scenario}"] * risk_weights[str(risk_col)]
             for risk_col in risk_cols
         )
         for uc in user_classes:
@@ -1068,7 +1070,7 @@ def _calculate_freight_risk(freight_data: pd.DataFrame) -> pd.DataFrame:
             freight_data[f"demand_{scenario}"] * risk_weights["consequence"]
         )
         hazard_component = sum(
-            freight_data[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
+            freight_data[f"{risk_col}_{scenario}"] * risk_weights[str(risk_col)]
             for risk_col in risk_cols
         )
 
@@ -1823,7 +1825,7 @@ def _calculate_metro_risk(metro_risk: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
     for scenario in Scenarios:
         hazard_component = sum(
-            metro_risk[f"{risk_col}_{scenario}"] * risk_weights[risk_str(col)]
+            metro_risk[f"{risk_col}_{scenario}"] * risk_weights[str(risk_col)]
             for risk_col in risk_cols
         )
 
