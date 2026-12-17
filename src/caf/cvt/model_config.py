@@ -1302,7 +1302,7 @@ class Config(ctk.BaseConfig):
     def boundary(self, low_memory: bool = False) -> gpd.GeoDataFrame:
         """Get the boundary for the analysis area.
 
-        If the boundary is cached the, this will be returned, rather than
+        If the boundary is cached, this will be returned, rather than
         load from a file.
 
         Parameters

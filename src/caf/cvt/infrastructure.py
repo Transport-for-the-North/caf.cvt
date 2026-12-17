@@ -350,7 +350,7 @@ class Rail(ctk.BaseConfig):
 
     Attributes
     ----------
-    rail_links : ZipFileEntry
+    os_rail_links : ZipFileEntry
         Configuration for the rail links zip file entry.
     """
 
@@ -362,7 +362,7 @@ class Rail(ctk.BaseConfig):
         raw_input: pathlib.Path,
         boundary: gpd.GeoDataFrame,
     ) -> RailLinks:
-        """Read and clean OS Rail Network data from the Multi-Modal Routing Network."""
+        """Read and clean rail network data from the OS Transport Network."""
         rail_links = gpd.read_file(
             self.os_rail_links.path(raw_input),
             mask=boundary,
@@ -506,7 +506,7 @@ class Other(ctk.BaseConfig):
         raw_input
             Root path for the input data.
         boundary
-            Boundary to use for climate analysis. Stops outside boundary are discarded.
+            Boundary to use for climate analysis. Links outside boundary are discarded.
         output_path
             Path to store the intermediary output.
 

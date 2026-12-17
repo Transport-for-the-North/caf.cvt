@@ -530,7 +530,7 @@ def _get_road_risk(
                     config,
                     config.infrastructure.road.model_road_links(
                         config.boundary(),
-                        config.paths.model_road_model_input,
+                        config.paths.model_roads_model_input,
                     ),
                 ),
                 hazard_layers,
@@ -902,7 +902,7 @@ def _get_rail_risk(
     hazard_layers: dict[MainHazardLikelihoodCols, gpd.GeoDataFrame],
     risk_cols: list[RiskColumn],
 ) -> None:
-    """Layer passenger rail and freight rail network with hazard to assign risk."""
+    """Layer rail networks with hazard to assign risk."""
     rail_risk_enabled = any(
         [
             config.switches.passenger_rail,
