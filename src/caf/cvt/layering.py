@@ -1164,6 +1164,7 @@ def _get_other_risk(
     risk_cols: list[RiskColumn],
 ) -> None:
     """Layer other infrastructure with hazards to assign risk."""
+    LOG.info("Calculating risk for other infrastructure...")
     if config.switches.bus_stops:
         _bus_stops_risk(
             config,
@@ -1199,7 +1200,6 @@ def _get_other_risk(
         ]
     )
     if other_risk_enabled:
-        LOG.info("Calculating risk for other infrastructure...")
         sites = config.infrastructure.other.clean_mastermap_sites(
             config.paths.raw_input, config.boundary()
         )
@@ -1274,7 +1274,6 @@ def _train_stations_risk(
     and write to file.
     """
     LOG.info("Layering train stations with hazard likelihood...")
-    train_stations = gpd.read_file(config.paths.train_stations_model_input)
 
     if train_stations.empty:
         LOG.warning("Train stations layer is empty. Skipping.")

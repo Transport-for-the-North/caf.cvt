@@ -57,27 +57,18 @@ class ModelRoadsEntry(ctk.BaseConfig):
 
 
 class Road(ctk.BaseConfig):
-    """Configuration for road infrastructure data.
-
-    Attributes
-    ----------
-    os_road : ZipFileEntry
-        Configuration for the OS road zip file entry.
-    os_road_lookup: NestedZipFileEntry
-        Configuration for the nested OS road lookup zip file entry.
-    mm_highways: ZipFileEntry
-        Configuration for the MasterMap Highways Network zip file entry.
-    noham: NoHAMEntry
-        Configuration for the NoHAM road network data.
-    model_roads: ModelRoadsEntry
-        Configuration for the transport model road network data.
-    """
+    """Configuration for road infrastructure data."""
 
     os_road: definitions.ZipFileEntry
+    """Configuration for the OS road zip file entry."""
     os_road_lookup: definitions.NestedZipFileEntry
+    """Configuration for the nested OS road lookup zip file entry."""
     mm_highways: definitions.ZipFileEntry
+    """Configuration for the MasterMap Highways Network zip file entry."""
     noham: pathlib.Path
+    """Configuration for the NoHAM road network data."""
     model_roads: ModelRoadsEntry
+    """Configuration for the transport model road network data."""
 
     def os_road_links(
         self,
@@ -100,6 +91,7 @@ class Road(ctk.BaseConfig):
         -------
             OS Road Link data.
         """
+        LOG.info("Loading OS road links")
         os_road = gpd.read_file(
             self.os_road.path(raw_input),
             mask=boundary,
@@ -175,6 +167,8 @@ class Road(ctk.BaseConfig):
         -------
             Noham model links.
         """
+        LOG.info("Loading NoHAM road links")
+
         noham_network = gpd.read_file(
             raw_input / self.noham,
             mask=boundary,
@@ -232,6 +226,8 @@ class Road(ctk.BaseConfig):
         -------
             Model road link data.
         """
+        LOG.info("Loading model road links")
+
         nodes = pd.read_csv(self.model_roads.nodes)
         zone_nodes = nodes.loc[nodes["is_zone"] == 1, "id"]
 
@@ -313,9 +309,13 @@ class RailModelShapeFile:
     """Input definition for the rail model shapefile."""
 
     path: pydantic.FilePath
+    """Path to rail link geospatial file. Expects .shp but other formats may work."""
     a_col: str = "A"
+    """Name of A Node column in file."""
     b_col: str = "B"
+    """Name of B Node column in file"""
     cost_col: str = "DISTANCE"
+    """Name of cost column in file."""
 
     def load(self, boundary: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
         """Load the rail model links shapefile.
@@ -330,39 +330,48 @@ class RailModelShapeFile:
         -------
         Rail model link data.
         """
-        data = gpd.read_file(self.path, mask=boundary)[
+        LOG.info("Loading rail model links.")
+        links = gpd.read_file(self.path, mask=boundary)[
             [self.a_col, self.b_col, self.cost_col, "geometry"]
         ]
-        data = data.to_crs(definitions.BNG_CRS).rename(
+        links = links.to_crs(definitions.BNG_CRS).rename(
             columns={
                 self.a_col: definitions.ModelRailCols.A_NODE,
                 self.b_col: definitions.ModelRailCols.B_NODE,
                 self.cost_col: definitions.ModelRailCols.COST,
             }
         )
-        return data.set_index(
+        return links.set_index(
             [definitions.ModelRailCols.A_NODE, definitions.ModelRailCols.B_NODE]
         )
 
 
 class Rail(ctk.BaseConfig):
-    """Configuration for rail infrastructure data.
-
-    Attributes
-    ----------
-    os_rail_links : ZipFileEntry
-        Configuration for the rail links zip file entry.
-    """
+    """Configuration for rail infrastructure data."""
 
     os_rail_links: definitions.ZipFileEntry
+    """Configuration for the rail links zip file entry."""
     model_rail_links: RailModelShapeFile | None = None
+    """Model rail link geometry input."""
 
     def get_rail_links(
         self,
         raw_input: pathlib.Path,
         boundary: gpd.GeoDataFrame,
     ) -> RailLinks:
-        """Read and clean rail network data from the OS Transport Network."""
+        """Read and clean rail network data from the OS Transport Network.
+
+        Parameters
+        ----------
+        raw_input
+            path to base input directory.
+        boundary
+            Analytical boundary, any link outside will be discarded.
+
+        Returns
+        -------
+            Geospatial rail link data.
+        """
         rail_links = gpd.read_file(
             self.os_rail_links.path(raw_input),
             mask=boundary,
@@ -428,7 +437,19 @@ class Other(ctk.BaseConfig):
     def clean_mastermap_sites(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame
     ) -> TransportSites:
-        """Read, clean and prepare mastermap sites data for further filtering."""
+        """Read, clean and prepare mastermap sites data for further filtering.
+
+        Parameters
+        ----------
+        raw_input
+            Base input path directory
+        boundary
+            Boundary of analysis area.
+
+        Returns
+        -------
+            Geospatial MasterMap site data.
+        """
         mm_sites = gpd.read_file(
             self.mastermap_sites.path(raw_input),
             layer=definitions.MasterMapSiteCols.get_layer_name(),
@@ -494,7 +515,43 @@ class Other(ctk.BaseConfig):
             raw_input / self.bus_stops,
             usecols=[col.value for col in definitions.NaPTANCols],
         )
-        return _clean_bus_stops(boundary, naptan, output_path)
+        # TODO (DJ): #33 Some areas of NaPTAN are missing, e.g. Cumbria Combined Authority
+        # Investigate alternative dataset with full coverage.
+        len_before_filter = len(naptan)
+        bus_stops = naptan[naptan[definitions.NaPTANCols.STOP_TYPE] == "BCT"]
+        bus_stops = bus_stops[bus_stops[definitions.NaPTANCols.STATUS] == "active"]
+        bus_stops = gpd.GeoDataFrame(
+            bus_stops.copy(),
+            geometry=gpd.points_from_xy(
+                bus_stops[definitions.NaPTANCols.LONGITUDE],
+                bus_stops[definitions.NaPTANCols.LATITUDE],
+            ),
+            crs="EPSG:4326",
+        )
+        bus_stops = bus_stops.to_crs(definitions.BNG_CRS)
+        bus_stops = bus_stops.drop(
+            columns=[
+                definitions.NaPTANCols.STOP_TYPE,
+                definitions.NaPTANCols.LONGITUDE,
+                definitions.NaPTANCols.LATITUDE,
+                definitions.NaPTANCols.STATUS,
+            ]
+        )
+        bus_stops = bus_stops.rename(columns=definitions.NaPTANCols.rename_map())
+        bus_stops = cleaning_funcs.clip_to_boundary(bus_stops, boundary)
+        if bus_stops.empty:
+            LOG.warning(
+                "No bus stops in source data within boundary",
+            )
+        filter_removed = len_before_filter - len(bus_stops)
+        LOG.debug(
+            "NaPTAN filtered to bus stops - %s of %s (%.1f percent) rows removed",
+            filter_removed,
+            len_before_filter,
+            (filter_removed / len_before_filter) * 100,
+        )
+        cleaning_funcs.write_to_file(bus_stops, output_path)
+        return bus_stops
 
     def national_cycle_network(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame, output_path: pathlib.Path
@@ -638,6 +695,7 @@ class RailLinks:
     """Stores and processes rail link data."""
 
     rail_links: gpd.GeoDataFrame
+    """Rail link Geometries"""
 
     def passenger_rail(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
         """Retrieve passenger rail link data from link data.
@@ -794,6 +852,7 @@ class TransportSites:
     """Stores and processes OS MasterMap transport site data."""
 
     transport_sites: gpd.GeoDataFrame
+    """Transport site geometries."""
 
     def airports(self, output_path: pathlib.Path) -> gpd.GeoDataFrame:
         """Filter OS MM Sites for airports and write to file.
@@ -1070,46 +1129,3 @@ class TransportSites:
             output_path,
         )
         return bus_coach_stations
-
-
-def _clean_bus_stops(
-    boundary: gpd.GeoDataFrame, naptan: pd.DataFrame, output_path: pathlib.Path
-) -> gpd.GeoDataFrame:
-    """Read, combine and clean regional bus stops datasets, then write to file."""
-    # TODO (DJ): #33 Some areas of NaPTAN are missing, e.g. Cumbria Combined Authority
-    # Investigate alternative dataset with full coverage.
-    len_before_filter = len(naptan)
-    bus_stops = naptan[naptan[definitions.NaPTANCols.STOP_TYPE] == "BCT"]
-    bus_stops = bus_stops[bus_stops[definitions.NaPTANCols.STATUS] == "active"]
-    bus_stops = gpd.GeoDataFrame(
-        bus_stops.copy(),
-        geometry=gpd.points_from_xy(
-            bus_stops[definitions.NaPTANCols.LONGITUDE],
-            bus_stops[definitions.NaPTANCols.LATITUDE],
-        ),
-        crs="EPSG:4326",
-    )
-    bus_stops = bus_stops.to_crs(definitions.BNG_CRS)
-    bus_stops = bus_stops.drop(
-        columns=[
-            definitions.NaPTANCols.STOP_TYPE,
-            definitions.NaPTANCols.LONGITUDE,
-            definitions.NaPTANCols.LATITUDE,
-            definitions.NaPTANCols.STATUS,
-        ]
-    )
-    bus_stops = bus_stops.rename(columns=definitions.NaPTANCols.rename_map())
-    bus_stops = cleaning_funcs.clip_to_boundary(bus_stops, boundary)
-    if bus_stops.empty:
-        LOG.warning(
-            "No bus stops in source data within boundary",
-        )
-    filter_removed = len_before_filter - len(bus_stops)
-    LOG.debug(
-        "NaPTAN filtered to bus stops - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(bus_stops, output_path)
-    return bus_stops

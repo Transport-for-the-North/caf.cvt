@@ -78,7 +78,7 @@ class NestedZipFileEntry(ctk.BaseConfig):
     inner_zip_path: pathlib.Path
     file_path: pathlib.Path
 
-    def read_csv(self, root: pathlib.Path, **kwargs) -> pd.DataFrame:
+    def read_csv(self, root: pathlib.Path | None = None, **kwargs) -> pd.DataFrame:
         """Read CSV from nested file Entry.
 
         kwargs can be given to be passed to pd.read_csv.
