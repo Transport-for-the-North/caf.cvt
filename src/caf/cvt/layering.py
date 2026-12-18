@@ -509,7 +509,7 @@ def _get_road_risk(
                 risk_cols,
             )
         if config.switches.noham_roads:
-            _noham_road_risk(
+            _noham_road_risk(  # TODO(kf): #48 memory error
                 config,
                 demand_cleaning.clean_noham_flows(
                     config,
