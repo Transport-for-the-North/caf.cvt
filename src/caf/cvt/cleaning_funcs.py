@@ -11,7 +11,6 @@ import shapely
 
 from caf.cvt import (
     definitions,
-    model_config,
 )
 
 # LOGGING
@@ -161,52 +160,6 @@ def explode_to_polygons(gdf: gpd.GeoDataFrame, track_part: bool = False) -> gpd.
         return exploded_gdf
 
     return exploded_gdf.drop(columns=["part"])
-
-
-def get_boundary(config: model_config.Config) -> gpd.GeoDataFrame:
-    """
-    Get the boundary to use for clipping and filtering datasets based on the config.
-
-    Validate the boundary inputs in the config and reads the appropriate boundary file, which
-    can either be a bespoke boundary, an STB boundary, or a CA boundary.
-
-    Parameters
-    ----------
-    config : model_config.Config
-        The configuration object containing paths and parameters for the model.
-
-    Returns
-    -------
-    gpd.GeoDataFrame
-        The boundary GeoDataFrame to use for clipping and filtering datasets.
-    """
-    if config.other_input.boundary_path is not None and config.other_input.boundary_path != "":
-        LOG.info("Using specific boundary file: %s", config.other_input.boundary_path)
-        return gpd.read_file(config.paths.raw_input / config.other_input.boundary_path)
-
-    if config.parameters.stb is not None:
-        LOG.info("Using boundary for STB: %s", config.parameters.stb)
-        stb_boundaries = gpd.read_file(config.paths.raw_input / config.other_input.stb_path)
-        stb_boundary = stb_boundaries[stb_boundaries["stb_name"] == config.parameters.stb]
-        stb_boundary = stb_boundary[["stb_name", definitions.GEOMETRY_COL]]
-        if stb_boundary.empty:
-            raise ValueError(f"No boundary found for STB: '{config.parameters.stb}'")
-        return stb_boundary
-
-    if config.parameters.ca is not None:
-        LOG.info("Using boundary for CA: %s", config.parameters.ca)
-        ca_boundaries = gpd.read_file(config.paths.raw_input / config.other_input.ca_path)
-        ca_boundary = ca_boundaries[ca_boundaries["CAUTH25NM"] == config.parameters.ca]
-        ca_boundary = ca_boundary[["CAUTH25NM", definitions.GEOMETRY_COL]]
-        if ca_boundary.empty:
-            raise ValueError(f"No boundary found for CA: '{config.parameters.ca}'")
-        return ca_boundary
-
-    raise ValueError(
-        "No valid boundary specified in config. "
-        "You must provide one of: "
-        "`boundary_path`, `stb`, or `ca`."
-    )
 
 
 def convert_point_to_grid(x: int, y: int, size: int) -> shapely.geometry.Polygon:
@@ -425,25 +378,3 @@ def normalise_user_class_label(value: str | int | float) -> str:
         return f"uc{int(float(value_str))}"
     except ValueError as exc:
         raise ValueError(f"Invalid model road userclass value '{value}'.") from exc
-
-
-def get_boundary_name(config: model_config.Config) -> str:
-    """
-    Get the name of the boundary area from the config.
-
-    Parameters
-    ----------
-    config : Config
-        Main config for the model, containing boundary information.
-
-    Returns
-    -------
-    str
-        The name of the boundary area, either the STB, CA, or "model area" if neither is
-        specified.
-    """
-    if config.parameters.stb:
-        return config.parameters.stb
-    if config.parameters.ca:
-        return config.parameters.ca
-    return "model area"
