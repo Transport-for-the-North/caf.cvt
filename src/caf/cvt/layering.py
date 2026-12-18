@@ -383,10 +383,13 @@ def _apply_asset_hazard_weighting(
         if main_hazard == MainHazards.COASTAL_EROSION:
             # Special case since sub hazards not included for coastal erosion
             continue
+        method, ordering_weights = config.weights.main_hazard_composite_settings(main_hazard)
         asset_risk = functional_rules.calculate_composite_score(
             asset_risk,
-            weights,
-            main_hazard,
+            output_col=main_hazard,
+            method=method,
+            weights=weights,
+            ordering_weights=ordering_weights,
         )
     return asset_risk
 

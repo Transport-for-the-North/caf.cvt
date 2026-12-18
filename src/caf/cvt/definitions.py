@@ -67,6 +67,8 @@ class ClimateDimensions(enum.StrEnum):
     TIME = "time"
     Y = "y"
     X = "x"
+    LAT = "lat"
+    LON = "lon"
 
 
 class ClimateExposureTypes(enum.StrEnum):
@@ -115,6 +117,8 @@ class ExtremeWeatherSubHazards(RiskColumn):
                     5: 8.0
                 }
             },
+            # TODO (DJ): Adjust cold weather thresholds, effect is too strong on composite
+            # extreme weather index
             ExtremeWeatherSubHazards.COLD_WEATHER: {
                 ClimateExposureTypes.INTENSITY: {
                     1: 2.0, # Intensity ranges from -1.58 to -3.73 for current climate

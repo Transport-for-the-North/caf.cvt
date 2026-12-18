@@ -1,6 +1,7 @@
 """Apply functional rules to hazard likelihood datasets, and normalise."""
 
 ### LOAD LIBRARIES
+import functools
 import logging
 import pathlib
 import warnings
@@ -10,7 +11,6 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pyproj
 import rasterio
 import shapely
 import sklearn
@@ -51,8 +51,16 @@ _CCRA_RISK_BANDS = {
     3: (5, 9),
     4: (10, 16),
     5: (17, 25)
-
 }
+
+_SCORE_BINS = [-np.inf, 1.5, 2.5, 3.5, 4.5, np.inf]
+_SCORE_LABELS = [1, 2, 3, 4, 5]
+
+_INDEX_KEY_COLUMNS = [
+    definitions.GEOMETRY_COL,
+    definitions.ClimateDimensions.X,
+    definitions.ClimateDimensions.Y
+]
 
 _EXTREME_WEATHER_NEAREST_JOIN_MAX_DISTANCE = 10000
 
@@ -81,6 +89,21 @@ CARTO_API_KEY = "cb1_2ruq_1_a41dfaf6a0142c853f2d6bf8"
 
 ### GENERAL FUNCTIONS
 
+def _drop_lat_lon_coords(
+    climate_data: xr.DataArray | xr.Dataset,
+) -> xr.DataArray | xr.Dataset:
+    """Drop auxiliary lat/lon coordinates while keeping x/y indexed processing."""
+    coord_names = [
+        coord_name
+        for coord_name in [
+            definitions.ClimateDimensions.LAT, definitions.ClimateDimensions.LON
+        ]
+        if coord_name in climate_data.coords and coord_name not in climate_data.dims
+    ]
+    if not coord_names:
+        return climate_data
+    return climate_data.reset_coords(names=coord_names, drop=True)
+
 
 def _calculate_climate_intensity(
     climate_data: xr.DataArray,
@@ -107,7 +130,9 @@ def _calculate_climate_intensity(
     )
 
     if valid_stacked.sizes.get("spatial_cell", 0) == 0: # If no valid cells exist
-        return xr.full_like(climate_data.isel(time=0, drop=True), np.nan, dtype=float)
+        return _drop_lat_lon_coords(
+            xr.full_like(climate_data.isel(time=0, drop=True), np.nan, dtype=float)
+        )
 
     intensity = valid_stacked.quantile(
         quantile,
@@ -116,7 +141,8 @@ def _calculate_climate_intensity(
     )
     # .unstack here is appropriate for xarray DataArray rather than .pivot_table
     intensity = intensity.unstack("spatial_cell")  # noqa: PD010
-    return intensity.drop_vars("quantile", errors="ignore")
+    intensity = intensity.drop_vars("quantile", errors="ignore")
+    return _drop_lat_lon_coords(intensity)
 
 
 def _calculate_threshold_frequency(
@@ -152,7 +178,7 @@ def _calculate_threshold_frequency(
         )
         frequency_data[metric_name] = frequency.where(valid_cells)
 
-    return xr.Dataset(frequency_data)
+    return _drop_lat_lon_coords(xr.Dataset(frequency_data))
 
 
 def _convert_kelvin_to_celsius(temp_da: xr.DataArray) -> xr.DataArray:
@@ -580,10 +606,22 @@ def _create_grid(
 
 def calculate_composite_score(
     risk_data: pd.DataFrame,
-    weights: dict[definitions.RiskColumn, float],
-    output_col: definitions.RiskColumn
+    output_col: definitions.RiskColumn,
+    method: str = "WLC",
+    weights: dict[definitions.RiskColumn, float] | None = None,
+    ordering_weights: tuple[float, ...] | None = None
 ) -> pd.DataFrame:
-    """Calculate composite score given a dataframe with variables and corresponding weights.
+    """Calculate composite scores using WLC, OWA or WOWA.
+
+    WLC:
+        Weighted arithmetic mean using hazard-specific weights.
+
+    OWA:
+        Ordered weighted average using rank-based weights.
+
+    WOWA:
+        Weighted ordered weighted average combining hazard-specific importance and rank-based
+        weights.
 
     Parameters
     ----------
@@ -593,18 +631,133 @@ def calculate_composite_score(
         Dictionary mapping risk columns to their corresponding weights.
     output_col : definitions.RiskColumn
         The name of the output column to store the composite score.
+    method : str
+        The method to use for calculating the composite score. Options include "WLC"
+        (Weighted Linear Combination), "OWA" (Ordered Weighted Averaging), and "WOWA"
+        (Weighted Ordered Weighted Averaging).
 
     Returns
     -------
     pd.DataFrame
         DataFrame with the composite score calculated for each scenario.
     """
+    method = method.upper()
+    if method not in {"WLC", "OWA", "WOWA"}:
+        raise ValueError(f"Unsupported method: {method}")
+
+    hazard_weights = np.array([float(weight) for weight in weights.values()], dtype=float)
+    _validate_hazard_weights(hazard_weights)
+
+    if method in {"OWA", "WOWA"}:
+        ordering_array = np.array(ordering_weights, dtype=float)
+        _validate_ordering_weights(ordering_weights, ordering_array)
+
     for scenario in definitions.Scenarios:
-        risk_data[f"{output_col}_{scenario}"] = sum(
-            risk_data[f"{col}_{scenario}"] * weight for col, weight in weights.items()
-        )
+        score_columns = [f"{col.likelihood}_{scenario}" for col in weights]
+        missing_columns = [col for col in score_columns if col not in risk_data.columns]
+        if missing_columns:
+            raise ValueError(
+                f"Missing required score columns for {scenario}: {missing_columns}"
+            )
+
+        scenario_values = risk_data[score_columns].to_numpy(dtype=float)
+        if np.isnan(scenario_values).any():
+            raise ValueError(
+                f"Missing risk values found for {scenario}; "
+                f"composite scoring requires complete data."
+            )
+
+        if method == "WLC":
+            scenario_scores = _calculate_wlc_scores(scenario_values, hazard_weights)
+        elif method == "OWA":
+            scenario_scores = _calculate_owa_scores(scenario_values, ordering_array)
+        else:
+            scenario_scores = _calculate_wowa_scores(
+                scenario_values=scenario_values,
+                hazard_weights=hazard_weights,
+                ordering_weights=ordering_array,
+            )
+
+        risk_data[f"{output_col}_{scenario}"] = scenario_scores
 
     return risk_data
+
+
+def _calculate_wlc_scores(
+    scenario_values: np.ndarray,
+    hazard_weights: np.ndarray,
+) -> np.ndarray:
+    """Calculate WLC scores for one scenario."""
+    normalized_weights = hazard_weights / hazard_weights.sum()
+    return scenario_values @ normalized_weights
+
+
+def _calculate_owa_scores(
+    scenario_values: np.ndarray,
+    ordering_weights: np.ndarray,
+) -> np.ndarray:
+    """Calculate OWA scores for one scenario."""
+    sorted_values = np.sort(scenario_values, axis=1)[:, ::-1]
+    normalized_ordering_weights = ordering_weights / ordering_weights.sum()
+    return sorted_values @ normalized_ordering_weights
+
+
+def _calculate_wowa_scores(
+    scenario_values: np.ndarray,
+    hazard_weights: np.ndarray,
+    ordering_weights: np.ndarray,
+) -> np.ndarray:
+    """Calculate WOWA scores for one scenario."""
+    normalized_hazard_weights = hazard_weights / hazard_weights.sum()
+    normalized_ordering_weights = ordering_weights / ordering_weights.sum()
+
+    scores = np.empty(scenario_values.shape[0], dtype=float)
+    for idx, row_values in enumerate(scenario_values):
+        order = np.argsort(row_values)[::-1]
+        sorted_values = row_values[order]
+        sorted_importance_weights = normalized_hazard_weights[order]
+
+        # Importance weights p must sum to 1
+        cumulative_importance = np.concatenate(([0.0], np.cumsum(sorted_importance_weights)))
+        # Build monotone quantifier phi from OWA rank-weights on equally spaced positions
+        quantifier_x = np.linspace(0.0, 1.0, len(normalized_ordering_weights) + 1)
+        quantifier_y = np.concatenate(([0.0], np.cumsum(normalized_ordering_weights)))
+        phi_at_cumulative_importance = np.interp(
+            cumulative_importance,
+            quantifier_x,
+            quantifier_y,
+        )
+        # Effective weights are phi(P_i) - phi(P_{i-1})
+        effective_weights = np.diff(phi_at_cumulative_importance)
+
+        scores[idx] = np.dot(sorted_values, effective_weights)
+
+    return scores
+
+
+def _validate_ordering_weights(
+        ordering_weights: np.ndarray,
+        ordering_array: np.ndarray
+    ) -> None:
+    """Validate ordering weights for OWA and WOWA calculation."""
+    if ordering_weights is None:
+        raise ValueError("ordering_weights must be provided.")
+    if np.isnan(ordering_array).any():
+        raise ValueError("ordering_weights must not contain missing values.")
+    if np.any(ordering_array < 0):
+        raise ValueError("ordering_weights must be non-negative.")
+    if not np.isclose(ordering_array.sum(), 1):
+        raise ValueError("ordering_weights must sum to 1.")
+
+
+def _validate_hazard_weights(hazard_weights: np.ndarray) -> None:
+    """Validate hazard weights for composite score calculation."""
+    if np.isnan(hazard_weights).any():
+        raise ValueError("Hazard weights must not contain missing values.")
+    if np.any(hazard_weights < 0):
+        raise ValueError("All hazard weights must be non-negative.")
+    if np.isclose(hazard_weights.sum(), 0):
+        raise ValueError("At least one hazard weight must be greater than zero.")
 
 
 def _overlay_and_clean(
@@ -952,49 +1105,88 @@ def apply_functional_rules(config: model_config.Config, boundary: gpd.GeoDataFra
 def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
     """Combine extreme heat, cold weather, drought and storm indexes into a single index."""
     LOG.info("Calculating extreme weather risk index...")
-    extreme_heat = _extreme_heat_index(config, boundary)
-    cold_weather = _cold_weather_index(config, boundary)
-    drought = _drought_index(config, boundary)
-    storm = _storm_index(config, boundary)
+    if pathlib.Path.exists(config.paths.extreme_heat_index_model_interim_output):
+        LOG.info("Loading extreme heat index from file.")
+        extreme_heat = gpd.read_file(config.paths.extreme_heat_index_model_interim_output)
+    else:
+        extreme_heat = _extreme_heat_index(config, boundary)
 
-    # 1. Merge extreme heat, cold weather, drought, and storm indexes into a single GeoDataFrame.
+    if pathlib.Path.exists(config.paths.cold_weather_index_model_interim_output):
+        LOG.info("Loading cold weather index from file.")
+        cold_weather = gpd.read_file(config.paths.cold_weather_index_model_interim_output)
+    else:
+        cold_weather = _cold_weather_index(config, boundary)
+
+    if pathlib.Path.exists(config.paths.drought_index_model_interim_output):
+        LOG.info("Loading drought index from file.")
+        drought = gpd.read_file(config.paths.drought_index_model_interim_output)
+    else:
+        drought = _drought_index(config, boundary)
+
+    if pathlib.Path.exists(config.paths.storm_index_model_interim_output):
+        LOG.info("Loading storm index from file.")
+        storm = gpd.read_file(config.paths.storm_index_model_interim_output)
+    else:
+        storm = _storm_index(config, boundary)
+
+    # 1. Merge extreme heat, cold weather, drought, and storm indexes into a single
+    # GeoDataFrame.
     # 2. Calculate a combined extreme weather risk index based on the merged data.
-    # 3. 
+    # 3. Iterative spatial infill if required
+    # 4. Audit and validate index
+    # 5. Write to file
 
 
     LOG.info("Combining extreme heat, cold weather, drought and storm indexes.")
-    extreme_weather_index = gpd.merge(
-        extreme_heat,
-        cold_weather,
-        left_on=extreme_heat.index,
-        right_on=cold_weather.index,
-        how="inner"
-    )
-    extreme_weather_index = gpd.merge(
-        extreme_weather_index,
-        drought,
-        left_on=extreme_weather_index.index,
-        right_on=drought.index,
-        how="inner"
-    )
-    extreme_weather_index = gpd.merge(
-        extreme_weather_index,
-        storm,
-        left_on=extreme_weather_index.index,
-        right_on=storm.index,
-        how="inner"
+    extreme_weather_index = functools.reduce(
+        lambda left, right: left.merge(
+            right,
+            on=_INDEX_KEY_COLUMNS,
+            how="inner",
+            validate="one_to_one"
+        ),
+        [extreme_heat, cold_weather, drought, storm]
     )
 
-    # TODO (DJ): Decide best method for classifying risk and calculating composite score
-    # E.g. using weighted sum of sub-hazard scores, or RMS, mean + maximum combination, etc
+    method, ordering_weights = (
+        config.weights.main_hazard_composite_settings(definitions.MainHazards.EXTREME_WEATHER)
+    )
+
     extreme_weather_index = calculate_composite_score(
         extreme_weather_index,
-        variable_weights=config.weights.extreme_weather.as_mapping(),
-        output_col=definitions.MainHazards.EXTREME_WEATHER.likelihood
+        output_col=definitions.MainHazards.EXTREME_WEATHER.likelihood,
+        method=method,
+        weights=config.weights.main_hazard_weights(definitions.MainHazards.EXTREME_WEATHER),
+        ordering_weights=ordering_weights,
     )
-    
-    extreme_weather_index = ccra_matrix_calculate(
 
+
+    for scenario in definitions.Scenarios:
+        col = f"{definitions.MainHazards.EXTREME_WEATHER.likelihood}_{scenario}"
+        extreme_weather_index[col] = pd.cut(
+            extreme_weather_index[col],
+            bins=_SCORE_BINS,
+            labels=_SCORE_LABELS,
+            include_lowest=True,
+        ).astype(int)
+
+    _validate_index(
+        index=extreme_weather_index,
+        index_vars=[definitions.MainHazards.EXTREME_WEATHER.likelihood],
+        feature_range=(1, 5)
+    )
+
+    _audit_index(
+        index=extreme_weather_index,
+        index_vars=[definitions.MainHazards.EXTREME_WEATHER.likelihood],
+        out_path=config.paths.extreme_weather_audit,
+        feature_range=(1, 5),
+        cmap_column=definitions.MainHazards.EXTREME_WEATHER
+    )
+
+    cleaning_funcs.write_to_file(
+        data=extreme_weather_index,
+        output_path=config.paths.extreme_weather_index_model_interim_output
     )
 
     LOG.info("Extreme weather risk index calculation complete.")
@@ -1091,8 +1283,6 @@ def _extreme_heat_index(
 
         extreme_heat_index_gdf = extreme_heat_index_gdf.drop(
             columns=[
-                definitions.ClimateDimensions.X,
-                definitions.ClimateDimensions.Y,
                 # TODO (DJ): Consider keeping all calculation contributing columns
                 definitions.ExtremeHeatSubHazards.HOT_DAY.frequency,
                 definitions.ExtremeHeatSubHazards.EXTREME_DAY.frequency
@@ -1118,18 +1308,20 @@ def _extreme_heat_index(
             ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
-        extreme_heat_index_gdf.columns = [
-            f"{col}_{scenario}"
+        rename_cols = {
+            col: f"{col}_{scenario}"
             for col in extreme_heat_index_gdf.columns
-            if col != definitions.GEOMETRY_COL
-        ] + [definitions.GEOMETRY_COL]
+            if col not in _INDEX_KEY_COLUMNS
+        }
+
+        extreme_heat_index_gdf = extreme_heat_index_gdf.rename(columns=rename_cols)
 
         if extreme_heat_index.empty:
             extreme_heat_index = extreme_heat_index_gdf.copy()
         else:
             extreme_heat_index = extreme_heat_index.merge(
                 extreme_heat_index_gdf,
-                on=[definitions.GEOMETRY_COL],
+                on=_INDEX_KEY_COLUMNS,
                 how="inner",
                 validate="one_to_one"
             )
@@ -1274,8 +1466,6 @@ def _cold_weather_index(
 
         cold_weather_index_gdf = cold_weather_index_gdf.drop(
             columns=[
-                definitions.ClimateDimensions.X,
-                definitions.ClimateDimensions.Y,
                 # TODO (DJ): Consider keeping all calculation contributing columns
                 definitions.ColdWeatherSubHazards.FROST_DAY.frequency,
                 definitions.ColdWeatherSubHazards.ICING_DAY.frequency
@@ -1301,18 +1491,21 @@ def _cold_weather_index(
             ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
-        cold_weather_index_gdf.columns = [
-            f"{col}_{scenario}"
+
+        rename_cols = {
+            col: f"{col}_{scenario}"
             for col in cold_weather_index_gdf.columns
-            if col != definitions.GEOMETRY_COL
-        ] + [definitions.GEOMETRY_COL]
+            if col not in _INDEX_KEY_COLUMNS
+        }
+
+        cold_weather_index_gdf = cold_weather_index_gdf.rename(columns=rename_cols)
 
         if cold_weather_index.empty:
             cold_weather_index = cold_weather_index_gdf.copy()
         else:
             cold_weather_index = cold_weather_index.merge(
                 cold_weather_index_gdf,
-                on=[definitions.GEOMETRY_COL],
+                on=_INDEX_KEY_COLUMNS,
                 how="inner",
                 validate="one_to_one"
             )
@@ -1467,8 +1660,6 @@ def _drought_index(
 
         drought_index_gdf = drought_index_gdf.drop(
             columns=[
-                definitions.ClimateDimensions.X,
-                definitions.ClimateDimensions.Y,
                 # TODO (DJ): Consider keeping all calculation contributing columns
                 definitions.DroughtSubHazards.DRY_MONTH.frequency,
                 definitions.DroughtSubHazards.VERY_DRY_MONTH.frequency,
@@ -1495,18 +1686,20 @@ def _drought_index(
                 ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
-        drought_index_gdf.columns = [
-            f"{col}_{scenario}"
+        rename_cols = {
+            col: f"{col}_{scenario}"
             for col in drought_index_gdf.columns
-            if col != definitions.GEOMETRY_COL
-        ] + [definitions.GEOMETRY_COL]
+            if col not in _INDEX_KEY_COLUMNS
+        }
+
+        drought_index_gdf = drought_index_gdf.rename(columns=rename_cols)
 
         if drought_index.empty:
             drought_index = drought_index_gdf.copy()
         else:
             drought_index = drought_index.merge(
                 drought_index_gdf,
-                on=[definitions.GEOMETRY_COL],
+                on=_INDEX_KEY_COLUMNS,
                 how="inner",
                 validate="one_to_one"
             )
@@ -1556,35 +1749,10 @@ def _calculate_spei(
         join="exact",
     )
 
-    # TODO (DJ): Keep lat/lon in cleaning step, rather than recalculating here
-    xv, yv = np.meshgrid(
-        tasmin_da[definitions.ClimateDimensions.X].to_numpy(),
-        tasmin_da[definitions.ClimateDimensions.Y].to_numpy()
-    )
-
-    transformer = pyproj.Transformer.from_crs(
-        definitions.BNG_CRS,
-        definitions.WGS84_CRS,
-        always_xy=True
-    )
-
-    _, lat = transformer.transform(xv, yv)
-    lat_da = xr.DataArray(
-        lat,
-        coords={
-            definitions.ClimateDimensions.Y:
-                tasmin_da[definitions.ClimateDimensions.Y].to_numpy(),
-            definitions.ClimateDimensions.X:
-                tasmin_da[definitions.ClimateDimensions.X].to_numpy()
-        },
-        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X),
-        attrs={"units": "degrees_north"}
-    )
-
     pet = xclim.compute.potential_evapotranspiration(
         tasmin=tasmin_da,
         tasmax=tasmax_da,
-        lat= lat_da,
+        lat=tasmin_da.lat,
         method="hargreaves85",
     )
     pet = xclim.core.units.convert_units_to(pet, "mm d-1", context="hydro")
@@ -1811,14 +1979,6 @@ def _storm_index(
             crs=definitions.BNG_CRS
         )
 
-        storm_index_gdf = storm_index_gdf.drop(
-            columns=[
-                definitions.ClimateDimensions.X,
-                definitions.ClimateDimensions.Y,
-            ],
-            errors="ignore"
-        )
-
         len_before_filter = len(storm_index_gdf)
         storm_index_gdf = storm_index_gdf[
             storm_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
@@ -1837,18 +1997,20 @@ def _storm_index(
                 ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
-        storm_index_gdf.columns = [
-            f"{col}_{scenario}"
+        rename_cols = {
+            col: f"{col}_{scenario}"
             for col in storm_index_gdf.columns
-            if col != definitions.GEOMETRY_COL
-        ] + [definitions.GEOMETRY_COL]
+            if col not in _INDEX_KEY_COLUMNS
+        }
+
+        storm_index_gdf = storm_index_gdf.rename(columns=rename_cols)
 
         if storm_index.empty:
             storm_index = storm_index_gdf.copy()
         else:
             storm_index = storm_index.merge(
                 storm_index_gdf,
-                on=[definitions.GEOMETRY_COL],
+                on=_INDEX_KEY_COLUMNS,
                 how="inner",
                 validate="one_to_one"
             )

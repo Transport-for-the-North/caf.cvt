@@ -147,9 +147,9 @@ class PathConfig(ctk.BaseConfig):
             "nexus_metro_demand.gpkg",
             False,
         ),
-        "extreme_weather_risk_model_interim_output": (
+        "extreme_weather_index_model_interim_output": (
             "model_interim_output",
-            "extreme_weather_risk.gpkg",
+            "extreme_weather_index.gpkg",
             False,
         ),
         "extreme_heat_index_model_interim_output": (
@@ -1094,9 +1094,8 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
             mapping[structure], f"rail.{structure.name.lower()}"
         )
 
-
-class ExtremeWeatherWeightsConfig(ctk.BaseConfig):
-    """Weights for extreme weather sub-hazards."""
+class ExtremeWeatherImportanceWeights(ctk.BaseConfig):
+    """Weights for the extreme weather sub-hazards."""
 
     extreme_heat: float = 0.25
     cold_weather: float = 0.25
@@ -1113,7 +1112,24 @@ class ExtremeWeatherWeightsConfig(ctk.BaseConfig):
         }
 
 
-class FloodingWeightsConfig(ctk.BaseConfig):
+
+class ExtremeWeatherCompositeConfig(ctk.BaseConfig):
+    """Composite settings for extreme weather."""
+
+    method: str = "WLC"
+    importance_weights: ExtremeWeatherImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class FloodingImportanceWeights(ctk.BaseConfig):
     """Weights for flooding sub-hazards."""
 
     rivers_sea: float = 0.5
@@ -1127,7 +1143,23 @@ class FloodingWeightsConfig(ctk.BaseConfig):
         }
 
 
-class GroundStabilityWeightsConfig(ctk.BaseConfig):
+class FloodingCompositeConfig(ctk.BaseConfig):
+    """Composite settings for flooding."""
+
+    method: str = "WLC"
+    importance_weights: FloodingImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class GroundStabilityImportanceWeights(ctk.BaseConfig):
     """Weights for ground stability sub-hazards."""
 
     collapsible_deposits: float = 0.17
@@ -1149,25 +1181,79 @@ class GroundStabilityWeightsConfig(ctk.BaseConfig):
         }
 
 
-class MainHazardWeightsConfig(ctk.BaseConfig):
+class GroundStabilityCompositeConfig(ctk.BaseConfig):
+    """Composite settings for ground stability."""
+
+    method: str = "WLC"
+    importance_weights: GroundStabilityImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class CoastalErosionCompositeConfig(ctk.BaseConfig):
+    """Composite settings for coastal erosion."""
+
+    method: str = "WLC"
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class MainHazardCompositeConfig(ctk.BaseConfig):
     """Weights for main hazard indices."""
 
-    extreme_weather: ExtremeWeatherWeightsConfig
-    flooding: FloodingWeightsConfig
-    ground_stability: GroundStabilityWeightsConfig
+    extreme_weather: ExtremeWeatherCompositeConfig
+    flooding: FloodingCompositeConfig
+    ground_stability: GroundStabilityCompositeConfig
+    coastal_erosion: CoastalErosionCompositeConfig
 
     def for_main_hazard(
         self, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return sub-hazard weights for a main hazard."""
-        extreme_weather = cast("ExtremeWeatherWeightsConfig", self.extreme_weather)  # pylint: disable=no-member
-        flooding = cast("FloodingWeightsConfig", self.flooding)  # pylint: disable=no-member
-        ground_stability = cast("GroundStabilityWeightsConfig", self.ground_stability)  # pylint: disable=no-member
+        extreme_weather = cast("ExtremeWeatherCompositeConfig", self.extreme_weather)  # pylint: disable=no-member
+        flooding = cast("FloodingCompositeConfig", self.flooding)  # pylint: disable=no-member
+        ground_stability = cast("GroundStabilityCompositeConfig", self.ground_stability)  # pylint: disable=no-member
         mapping: dict[MainHazards, dict[RiskColumn, float]] = {
-            MainHazards.EXTREME_WEATHER: extreme_weather.as_mapping(),  # pylint: disable=no-member
-            MainHazards.FLOODING: flooding.as_mapping(),  # pylint: disable=no-member
-            MainHazards.GROUND_STABILITY: ground_stability.as_mapping(),  # pylint: disable=no-member
+            MainHazards.EXTREME_WEATHER: extreme_weather.importance_weights.as_mapping(),  # pylint: disable=no-member
+            MainHazards.FLOODING: flooding.importance_weights.as_mapping(),  # pylint: disable=no-member
+            MainHazards.GROUND_STABILITY: ground_stability.importance_weights.as_mapping(),  # pylint: disable=no-member
             MainHazards.COASTAL_EROSION: {},
+        }
+        return mapping[main_hazard]
+
+    def settings_for_main_hazard(self, main_hazard: MainHazards) -> tuple[str, list[float] | None]:
+        """Return composite method and optional ordering weights for a main hazard."""
+        mapping: dict[MainHazards, tuple[str, list[float] | None]] = {
+            MainHazards.EXTREME_WEATHER: (
+                self.extreme_weather.method,
+                self.extreme_weather.ordering_weights,
+            ),
+            MainHazards.FLOODING: (
+                self.flooding.method,
+                self.flooding.ordering_weights,
+            ),
+            MainHazards.GROUND_STABILITY: (
+                self.ground_stability.method,
+                self.ground_stability.ordering_weights,
+            ),
+            MainHazards.COASTAL_EROSION: (
+                self.coastal_erosion.method,
+                self.coastal_erosion.ordering_weights,
+            ),
         }
         return mapping[main_hazard]
 
@@ -1200,15 +1286,43 @@ class AssetHazardWeightOverridesConfig(ctk.BaseConfig):
 class WeightConfig(ctk.BaseConfig):
     """Configuration for model hazard and index weights."""
 
-    main_hazard: MainHazardWeightsConfig
+    main_hazard_composite: MainHazardCompositeConfig
     asset_hazard_overrides: AssetHazardWeightOverridesConfig
 
     def main_hazard_weights(
         self, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return sub-hazard weights for a main hazard."""
-        configured_main_hazard = cast("MainHazardWeightsConfig", self.main_hazard)  # pylint: disable=no-member
+        configured_main_hazard = cast("MainHazardCompositeConfig", self.main_hazard_composite)  # pylint: disable=no-member
         return configured_main_hazard.for_main_hazard(main_hazard)  # pylint: disable=no-member
+
+    def main_hazard_composite_settings(
+        self, main_hazard: MainHazards
+    ) -> tuple[str, tuple[float, ...] | None]:
+        """Return composite method and optional ordering weights for a main hazard."""
+        configured_main_hazard = cast(
+            "MainHazardCompositeConfig",
+            self.main_hazard_composite,  # pylint: disable=no-member
+        )
+        method, ordering_weights = configured_main_hazard.settings_for_main_hazard(main_hazard)
+        expected_weights = len(self.main_hazard_weights(main_hazard))
+
+        if expected_weights == 0:
+            return method, None
+
+        if method in {"OWA", "WOWA"}:
+            if ordering_weights is None:
+                raise ValueError(
+                    f"ordering_weights must be configured for {main_hazard} when method is "
+                    f"{method}."
+                )
+            if len(ordering_weights) != expected_weights:
+                raise ValueError(
+                    f"{main_hazard} method {method} expects {expected_weights} "
+                    f"ordering_weights values, got {len(ordering_weights)}."
+                )
+
+        return method, tuple(ordering_weights) if ordering_weights is not None else None
 
 
     def asset_hazard_weights(
