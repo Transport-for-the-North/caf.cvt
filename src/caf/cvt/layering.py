@@ -225,6 +225,48 @@ def _reshape_for_scenarios(
     return gpd.GeoDataFrame(reshaped_gdf, geometry=GEOMETRY_COL, crs=risk_data.crs)
 
 
+def _add_network_length(network: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Add rounded network geometry lengths in metres.
+
+    Parameters
+    ----------
+    network : geopandas.GeoDataFrame
+        Network features containing line or multiline geometries
+        with a defined coordinate reference system.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Copy of the input with an integer length_m column.
+        Geometry, CRS and existing attributes are preserved.
+
+    Raises
+    ------
+    ValueError
+        If the CRS is missing, geometry is missing or unsupported,
+        or calculated lengths are non-finite or exceed the signed 64-bit integer range.
+    """
+    if network.crs is None:
+        raise ValueError("Network geometries must have a defined CRS.")
+
+    if not network.geometry.geom_type.isin(["LineString", "MultiLineString"]).all():
+        raise ValueError("Network geometries must be LineString or MultiLineString.")
+
+    lengths = network.to_crs(BNG_CRS).geometry.length
+
+    if not ((lengths >= 0) & (lengths < float("inf"))).all():
+        raise ValueError("Network geometry lengths must be finite and non-negative.")
+
+    rounded_lengths = lengths.round()
+
+    if (rounded_lengths >= 2**63).any():
+        raise ValueError("Network lengths exceed the signed 64-bit integer range.")
+
+    result = network.copy()
+    result["length_m"] = rounded_lengths.astype("int64")
+    return result
+
+
 def _prepare_model_output(
     risk_data: gpd.GeoDataFrame,
     drop_cols: list[str],
@@ -596,6 +638,8 @@ def _os_open_road_risk(
 
     output_filename = "os_road_risk"
 
+    os_road_risk = _add_network_length(os_road_risk)
+
     cleaning_funcs.write_to_file(
         os_road_risk,
         config.paths.os_road_model_output / f"{output_filename}.gpkg",
@@ -670,6 +714,8 @@ def _noham_road_risk(
     )
 
     output_filename = "noham_risk"
+
+    noham_risk = _add_network_length(noham_risk)
 
     cleaning_funcs.write_to_file(
         noham_risk,
@@ -818,6 +864,8 @@ def _model_road_risk(
     )
 
     output_filename = "model_road_risk"
+
+    model_road_risk = _add_network_length(model_road_risk)
 
     cleaning_funcs.write_to_file(
         model_road_risk,
@@ -1007,6 +1055,8 @@ def _passenger_rail_risk(
 
     output_filename = "passenger_rail_network_risk"
 
+    passenger_rail_network_risk = _add_network_length(passenger_rail_network_risk)
+
     cleaning_funcs.write_to_file(
         passenger_rail_network_risk,
         config.paths.passenger_rail_model_output / f"{output_filename}.gpkg",
@@ -1090,6 +1140,8 @@ def _freight_rail_risk(
     )
 
     output_filename = "freight_rail_network_risk"
+
+    freight_rail_network_risk = _add_network_length(freight_rail_network_risk)
 
     cleaning_funcs.write_to_file(
         freight_rail_network_risk,
@@ -1663,6 +1715,8 @@ def _national_cycle_network_risk(
 
     output_filename = "national_cycle_network_risk"
 
+    ncn_risk = _add_network_length(ncn_risk)
+
     cleaning_funcs.write_to_file(
         ncn_risk,
         config.paths.national_cycle_network_model_output / f"{output_filename}.gpkg",
@@ -1733,6 +1787,8 @@ def _tram_network_risk(
     )
 
     output_filename = "tram_network_risk"
+
+    tram_risk = _add_network_length(tram_risk)
 
     cleaning_funcs.write_to_file(
         tram_risk,
@@ -1805,6 +1861,8 @@ def _rapid_transport_network_risk(
     )
 
     output_filename = "rapid_transport_network_risk"
+
+    rapid_transport_risk = _add_network_length(rapid_transport_risk)
 
     cleaning_funcs.write_to_file(
         rapid_transport_risk,
@@ -1890,6 +1948,8 @@ def _nexus_metro_links_risk(
     )
 
     output_filename = "nexus_metro_links_risk"
+
+    metro_links_risk = _add_network_length(metro_links_risk)
 
     cleaning_funcs.write_to_file(
         metro_links_risk,
