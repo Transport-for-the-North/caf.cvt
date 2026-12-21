@@ -572,7 +572,7 @@ def _add_risk_distribution_images(
                     f"{Scenarios.FUTURE_2DEG.capitalize()} ", ""
                 )
                 for col in risk_distribution.columns
-                if " Risk" in col
+                if " Likelihood" in col
             ]
         )
     )
