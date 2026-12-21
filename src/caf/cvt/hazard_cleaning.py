@@ -215,6 +215,7 @@ def _read_clean_chess_scape_file(
                 (
                     requests.exceptions.HTTPError, # Too many requests (429)
                     requests.exceptions.RetryError, # Retry attempts exhausted
+                    requests.exceptions.ConnectionError, # Max retries exceeded with url
                     requests.exceptions.ChunkedEncodingError, # Response ended prematurely
                 )
             ):
