@@ -931,6 +931,7 @@ class ParameterConfig(ctk.BaseConfig):
             return None
         return v
 
+    # TODO (DJ): This should be allowed if boundary file is provided.
     @pydantic.model_validator(mode="after")
     def _check(self) -> Self:
         if not (self.stb is None) ^ (self.ca is None):
@@ -1235,7 +1236,10 @@ class MainHazardCompositeConfig(ctk.BaseConfig):
         }
         return mapping[main_hazard]
 
-    def settings_for_main_hazard(self, main_hazard: MainHazards) -> tuple[str, list[float] | None]:
+    def settings_for_main_hazard(
+            self,
+            main_hazard: MainHazards
+    ) -> tuple[str, list[float] | None]:
         """Return composite method and optional ordering weights for a main hazard."""
         mapping: dict[MainHazards, tuple[str, list[float] | None]] = {
             MainHazards.EXTREME_WEATHER: (

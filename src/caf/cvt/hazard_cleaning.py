@@ -210,7 +210,14 @@ def _read_clean_chess_scape_file(
                 cleaned = cleaned.where(valid_cells, drop=True)
                 return cleaned.load(), boundary_mask
         except Exception as e:
-            if "429" not in str(e) and "RetryError" not in str(type(e)):
+            if not isinstance(
+                e,
+                (
+                    requests.exceptions.HTTPError, # Too many requests (429)
+                    requests.exceptions.RetryError, # Retry attempts exhausted
+                    requests.exceptions.ChunkedEncodingError, # Response ended prematurely
+                )
+            ):
                 raise
             wait = 2 ** attempt
             LOG.warning(
