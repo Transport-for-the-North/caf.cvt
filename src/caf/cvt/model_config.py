@@ -144,6 +144,11 @@ class PathConfig(ctk.BaseConfig):
             "storm_index.gpkg",
             False,
         ),
+        "wildfire_index_model_interim_output": (
+            "model_interim_output",
+            "wildfire_index.gpkg",
+            False,
+        ),
         "flooding_risk_vector_overlay_model_interim_output": (
             "model_interim_output",
             "flooding_risk_vector_overlay.gpkg",
@@ -220,6 +225,7 @@ class PathConfig(ctk.BaseConfig):
         "cold_weather_audit": ("extreme_weather_audit", "Cold Weather Likelihood Index", True),
         "storm_audit": ("extreme_weather_audit", "Storm Likelihood Index", True),
         "drought_audit": ("extreme_weather_audit", "Drought Likelihood Index", True),
+        "wildfire_audit": ("extreme_weather_audit", "Wildfire Likelihood Index", True),
         "extreme_weather_index_audit": (
             "extreme_weather_audit",
             "Extreme Weather Likelihood Index",
@@ -758,6 +764,14 @@ class ParameterConfig(ctk.BaseConfig):
         boundary data). Should be empty if running for a STB rather than CA.
     user_classes : RoadUserClassConfig
         User class labels for NoHAM and model roads demand processing.
+    noham_road_id_threshold : int
+        Threshold for NoHAM road IDs.
+    score_min : float
+        Minimum score for risk calculation.
+    score_max : float
+        Maximum score for risk calculation.
+    chess_scape : ChessScapeConfig
+        Configuration for CHESS-SCAPE climate data.
     """
 
     class RoadUserClassConfig(ctk.BaseConfig):
@@ -908,8 +922,7 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
             hazard_value = hazard.value.lower()
             lookup[hazard_name] = hazard
             lookup[hazard_value] = hazard
-            base_name = hazard.base_name
-            lookup[base_name] = hazard
+            lookup[hazard] = hazard
         return lookup
 
     def _resolve_vulnerability_mapping(
@@ -1254,8 +1267,6 @@ class Config(ctk.BaseConfig):
         Vulnerability modifier definitions for road and rail structures.
     weights: WeightConfig
         Configuration for hazard and index weights.
-    constants: ConstantConfig
-        Configuration for model constants.
     """
 
     switches: SwitchConfig
@@ -1268,7 +1279,6 @@ class Config(ctk.BaseConfig):
     asset_hazard_weighting: AssetHazardWeightingConfig | None = None
     structure_vulnerability: StructureVulnerabilityConfig
     weights: WeightConfig
-    constants: ConstantConfig
 
     @pydantic.model_validator(mode="after")
     def _set_boundary(self) -> Self:

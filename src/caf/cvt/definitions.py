@@ -170,6 +170,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
     COLD_WEATHER = "cold_weather"
     DROUGHT = "drought"
     STORM = "storm"
+    WILDFIRE = "wildfire"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a given extreme weather subhazard column."""
@@ -178,6 +179,7 @@ class ExtremeWeatherSubHazards(RiskColumn):
             ExtremeWeatherSubHazards.COLD_WEATHER: ColourMaps.BLUES,
             ExtremeWeatherSubHazards.DROUGHT: ColourMaps.ORANGES,
             ExtremeWeatherSubHazards.STORM: ColourMaps.BLUES,
+            ExtremeWeatherSubHazards.WILDFIRE: ColourMaps.REDS,
         }[self]
 
     # TODO (DJ): Update thresholds based on more rigorous evidence / testing
@@ -252,6 +254,22 @@ class ExtremeWeatherSubHazards(RiskColumn):
                     5: 8.0
                 }
             },
+            ExtremeWeatherSubHazards.WILDFIRE: { # TODO (DJ): Update thresholds
+                ClimateExposureTypes.INTENSITY: {
+                    1: 5.0,
+                    2: 10.0,
+                    3: 17.35,
+                    4: 25.0,
+                    5: 35.0,
+                },
+                ClimateExposureTypes.FREQUENCY: {
+                    1: 0.0,
+                    2: 1.0,
+                    3: 2.0,
+                    4: 4.0,
+                    5: 8.0,
+                }
+            },
         }[self]
 
 
@@ -261,7 +279,8 @@ class ExtremeWeatherSubHazards(RiskColumn):
             ExtremeWeatherSubHazards.EXTREME_HEAT: 0.99,
             ExtremeWeatherSubHazards.COLD_WEATHER: 0.01,
             ExtremeWeatherSubHazards.DROUGHT: 0.01,
-            ExtremeWeatherSubHazards.STORM: 0.99
+            ExtremeWeatherSubHazards.STORM: 0.99,
+            ExtremeWeatherSubHazards.WILDFIRE: 0.99
         }[self]
 
 
@@ -511,6 +530,31 @@ class StormSubHazards(RiskColumn):
                     5: 20.0,
                 }
             }
+        }[self]
+
+
+class WildfireSubHazards(enum.StrEnum):
+    """Definitions for wildfire subhazards."""
+
+    VERY_HIGH_DANGER = "very_high_danger"
+    EXCEPTIONAL_DANGER = "exceptional_danger"
+
+    def get_cmap(self) -> ColourMaps:
+        """Return the appropriate colormap for a wildfire subhazard."""
+        return ColourMaps.REDS
+
+    def get_weight(self) -> float:
+        """Return the weight for a wildfire subhazard."""
+        return {
+            WildfireSubHazards.VERY_HIGH_DANGER: 1.0,
+            WildfireSubHazards.EXCEPTIONAL_DANGER: 2.0,
+        }[self]
+
+    def get_frequency_threshold(self) -> float:
+        """Return the frequency threshold for a wildfire subhazard."""
+        return {
+            WildfireSubHazards.VERY_HIGH_DANGER: 17.35,
+            WildfireSubHazards.EXCEPTIONAL_DANGER: 52.36,
         }[self]
 
 

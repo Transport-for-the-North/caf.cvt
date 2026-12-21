@@ -62,8 +62,6 @@ _INDEX_KEY_COLUMNS = [
     definitions.ClimateDimensions.Y
 ]
 
-_EXTREME_WEATHER_NEAREST_JOIN_MAX_DISTANCE = 10000
-
 _GROUND_STABILITY_NEAREST_JOIN_MAX_DISTANCE = 1000
 
 _COASTAL_EROSION_YEAR_SCENARIO_MAP = { # TODO (DJ): Update with new scenario definitions
@@ -1129,12 +1127,11 @@ def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFra
     else:
         storm = _storm_index(config, boundary)
 
-    # 1. Merge extreme heat, cold weather, drought, and storm indexes into a single
-    # GeoDataFrame.
-    # 2. Calculate a combined extreme weather risk index based on the merged data.
-    # 3. Iterative spatial infill if required
-    # 4. Audit and validate index
-    # 5. Write to file
+    if pathlib.Path.exists(config.paths.wildfire_index_model_interim_output):
+        LOG.info("Loading wildfire index from file.")
+        wildfire = gpd.read_file(config.paths.wildfire_index_model_interim_output)
+    else:
+        wildfire = _wildfire_index(config, boundary)
 
 
     LOG.info("Combining extreme heat, cold weather, drought and storm indexes.")
@@ -1145,7 +1142,7 @@ def _extreme_weather_index(config: model_config.Config, boundary: gpd.GeoDataFra
             how="inner",
             validate="one_to_one"
         ),
-        [extreme_heat, cold_weather, drought, storm]
+        [extreme_heat, cold_weather, drought, storm, wildfire]
     )
 
     method, ordering_weights = (
@@ -1782,6 +1779,9 @@ def _calculate_spei(
         calibration_wb = monthly_climatic_water_balance.sel(
             {definitions.ClimateDimensions.TIME: calibration_period}
         )
+        # TODO (DJ): Investigate warning message RuntimeWarning overflow encountered
+        # TODO (DJ): Is there a way to make this process quicker? Currently takes a few hours
+        # for North
         spei_fitting_params = xclim.compute.stats.standardized_index_fit_params(
             da=calibration_wb,
             freq=None, # Skip frequency resampling
@@ -1810,7 +1810,7 @@ def _storm_index(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame
 ) -> gpd.GeoDataFrame:
-    """Calculate storm index using."""
+    """Calculate storm index using wind and precipitation intensity and frequency."""
     LOG.info("Calculating storm index.")
     storm_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
 
@@ -2044,6 +2044,261 @@ def _storm_index(
 
     return storm_index
 
+
+#### WILDFIRES
+
+def _wildfire_index(
+    config: model_config.Config, boundary: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
+    """Calculate the wildfire index using the Canadian Fire Weather Index."""
+    LOG.info("Calculating wildfire index...")
+    wildfire_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+
+    for scenario in definitions.Scenarios:
+        LOG.info("Processing scenario: %s", scenario)
+        with (
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("tasmax", scenario)
+            ) as tasmax,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("tasmin", scenario)
+            ) as tasmin,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("pr", scenario)
+            ) as precipitation,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("sfcWind", scenario)
+            ) as wind,
+            xr.open_dataset(
+                config.paths.chess_scape_model_input("hurs", scenario)
+            ) as rel_humidity,
+        ):
+            tasmax_da = _convert_kelvin_to_celsius(tasmax["tasmax"])
+            tasmin_da = _convert_kelvin_to_celsius(tasmin["tasmin"])
+            precipitation_da = _convert_precip_to_mm_per_day(precipitation["pr"])
+            wind_da = wind["sfcWind"]
+            rel_humidity_da = rel_humidity["hurs"]
+
+            fwi = _calculate_fwi(
+                tasmax=tasmax_da,
+                tasmin=tasmin_da,
+                precipitation=precipitation_da,
+                wind=wind_da,
+                rel_humidity=rel_humidity_da,
+            )
+
+            intensity = _calculate_climate_intensity(
+                climate_data=fwi,
+                quantile=definitions.ExtremeWeatherSubHazards.WILDFIRE.get_frequency_threshold(),
+            )
+            frequency = _calculate_threshold_frequency(
+                climate_data=fwi,
+                thresholds={
+                    definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
+                        definitions.WildfireSubHazards.VERY_HIGH_DANGER.get_frequency_threshold(),
+                    definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency:
+                        definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.get_frequency_threshold(),
+                },
+                comparison="above",
+            )
+
+            wildfire_agg = xr.Dataset(
+                data_vars={
+                    definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity: intensity,
+                    definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
+                        frequency[definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency],
+                    definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency:
+                        frequency[definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency],
+                }
+            )
+
+            wildfire_agg = _combine_climate_variables(
+                wildfire_agg,
+                variable_weights={
+                    definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
+                     definitions.WildfireSubHazards.VERY_HIGH_DANGER.get_weight(),
+                    definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency:
+                     definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.get_weight(),
+                },
+                output_name=definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
+            )
+
+            wildfire_classified = _threshold_classify(
+                wildfire_agg,
+                thresholds=definitions.ExtremeWeatherSubHazards.WILDFIRE.get_thresholds(),
+                comparison={
+                    definitions.ClimateExposureTypes.INTENSITY: "above",
+                    definitions.ClimateExposureTypes.FREQUENCY: "above",
+                },
+            )
+
+            wildfire_index_ds = ccra_matrix_calculate(
+                wildfire_classified,
+                matrix_variables=[
+                    definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
+                    definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency
+                ],
+                composite_range=(1, 5),
+                output_name=definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood,
+            )
+
+        # TODO (DJ): Calculate fuel susceptibility and ignition potential
+        # Classify these into 1-5 likelihood, and combine with wildfire index using matrix
+        # To obtain overall wildfire index
+
+        fuel_susceptibility = _calculate_fuel_susceptibility(
+            config=config
+        )
+
+        wildfire_index_df = wildfire_index_ds.to_dataframe().reset_index()
+
+        wildfire_index_df[definitions.GEOMETRY_COL] = [
+            cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
+            for x, y in zip(
+                wildfire_index_df[definitions.ClimateDimensions.X],
+                wildfire_index_df[definitions.ClimateDimensions.Y],
+                strict=False
+            )
+        ]
+
+        wildfire_index_gdf = gpd.GeoDataFrame(
+            wildfire_index_df,
+            geometry=definitions.GEOMETRY_COL,
+            crs=definitions.BNG_CRS
+        )
+
+        wildfire_index_gdf = wildfire_index_gdf.drop(
+            columns=[
+                # TODO (DJ): Consider keeping all calculation contributing columns
+                definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency,
+                definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency,
+            ],
+            errors="ignore"
+        )
+
+        len_before_filter = len(wildfire_index_gdf)
+        wildfire_index_gdf = wildfire_index_gdf[
+            wildfire_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
+        ]
+        LOG.debug(
+            "Clipped wildfire index to boundary: %s grid squares removed.",
+            len_before_filter - len(wildfire_index_gdf)
+        )
+
+        wildfire_index_gdf = _iterative_spatial_infilling(
+            wildfire_index_gdf,
+            variables=[
+                definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
+                definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
+                definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood,
+            ],
+        ).round() # Round averaged values to nearest int, rounding down when exactly halfway
+
+        rename_cols = {
+            col: f"{col}_{scenario}"
+            for col in wildfire_index_gdf.columns
+            if col not in _INDEX_KEY_COLUMNS
+        }
+
+        wildfire_index_gdf = wildfire_index_gdf.rename(columns=rename_cols)
+
+        if wildfire_index.empty:
+            wildfire_index = wildfire_index_gdf.copy()
+        else:
+            wildfire_index = wildfire_index.merge(
+                wildfire_index_gdf,
+                on=_INDEX_KEY_COLUMNS,
+                how="inner",
+                validate="one_to_one"
+            )
+
+    _validate_index(
+        wildfire_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood
+        ],
+        feature_range=(1, 5),
+    )
+
+    _audit_index(
+        wildfire_index,
+        index_vars=[
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
+            definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood
+        ],
+        out_path=config.paths.wildfire_audit,
+        feature_range=(1, 5),
+        cmap_column=definitions.ExtremeWeatherSubHazards.WILDFIRE,
+    )
+
+    wildfire_index.to_file(
+        config.paths.wildfire_index_model_interim_output,
+        driver="GPKG"
+    )
+
+    return wildfire_index
+
+
+def _calculate_fwi(
+    *,
+    tasmax: xr.DataArray,
+    tasmin: xr.DataArray,
+    precipitation: xr.DataArray,
+    wind: xr.DataArray,
+    rel_humidity: xr.DataArray,
+) -> xr.DataArray:
+    """Calculate the Canadian Fire Weather Index (FWI)."""
+    tasmax_da, tasmin_da, precipitation_da, wind_da, rel_humidity_da = xr.align(
+        tasmax,
+        tasmin,
+        precipitation,
+        wind,
+        rel_humidity,
+        join="exact",
+    )
+
+    tas_noon = tasmin_da + (tasmax_da - tasmin_da) * 0.75
+    tas_noon.attrs["units"] = "degC"
+
+    pr_noon = (
+        precipitation_da
+        .shift({definitions.ClimateDimensions.TIME: 1})
+        .fillna(0.0)
+        * 0.5 + precipitation_da * 0.5
+    )
+    pr_noon.attrs["units"] = "mm d-1"
+
+    # TODO (DJ): Explicit assumption about noon wind speed
+    wind_noon = wind_da
+
+    rel_humidity_noon = rel_humidity_da
+    rel_humidity_noon.attrs["units"] = "%" # TODO (DJ): Check rel humidity default units
+
+    _dc, _dmc, _ffmc, _isi, _bui, fwi = xclim.indicators.atmos.cffwis_indices(
+        tas=tas_noon,
+        pr=pr_noon,
+        sfcWind=wind_noon,
+        hurs=rel_humidity_noon,
+        lat=tas_noon.lat,
+        season_method="WF93", # Wotton & Flannigan style
+        overwintering=True, # Ensure the FWI calculation accounts for winter conditions
+        dry_start="CFS", # Canadian Forest Service
+    )
+
+    return fwi
+
+
+def _calculate_fuel_susceptibility(
+    config: model_config.Config,
+) -> xr.DataArray:
+    """Calculate the fuel susceptibility index for wildfire risk."""
+    # Use land cover to determine fuel susceptibility based on rules
+    # 1km raster data
+    # Maybe look at surrounding grid squares too before fully ruling out an area
+    land_cover = gpd.read_file(config.paths.)
 
 ### FLOODING
 
