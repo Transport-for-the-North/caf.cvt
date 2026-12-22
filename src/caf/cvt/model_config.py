@@ -484,11 +484,46 @@ class Flooding(ctk.BaseConfig):
         return v
 
 
+class Wildfire(ctk.BaseConfig):
+    """Configuration for wildfire data.
+
+    Attributes
+    ----------
+    land_cover : pathlib.Path
+        Configuration for the land cover data used for wildfire calculations.
+    imd : definitions.ZipFileEntry
+        Configuration for the IMD data used for ignition potential calculations.
+    lsoa : pathlib.Path
+        Configuration for the LSOA geometries used for ignition potential calculations.
+    mastermap_paths: definitions.ZipFileEntry
+        Configuration for the mastermap paths used for wildfire calculations.
+    """
+
+    land_cover: definitions.ZipFileEntry
+    imd: definitions.ZipFileEntry
+    lsoa: pathlib.Path
+    mastermap_paths: definitions.ZipFileEntry
+
+
+class ExtremeWeather(ctk.BaseConfig):
+    """Configuration for extreme weather data.
+
+    Attributes
+    ----------
+    wildfire : dict[str, pathlib.Path]
+        Configuration for wildfire data, including land cover.
+    """
+
+    wildfire: Wildfire
+
+
 class HazardsConfig(ctk.BaseConfig):
     """Configuration for hazard data.
 
     Attributes
     ----------
+    extreme_weather : ExtremeWeather
+        Configuration for extreme weather data.
     coastal_erosion : ZipFileEntry
         Configuration for coastal erosion zip file entry.
     flooding : Flooding
@@ -497,6 +532,7 @@ class HazardsConfig(ctk.BaseConfig):
         Configuration for ground stability data.
     """
 
+    extreme_weather: ExtremeWeather
     coastal_erosion: definitions.ZipFileEntry
     flooding: Flooding
     ground_stability: GroundStability

@@ -5,6 +5,7 @@ import functools
 import logging
 import pathlib
 import warnings
+import zipfile
 
 import contextily as ctx
 import geopandas as gpd
@@ -61,6 +62,8 @@ _INDEX_KEY_COLUMNS = [
     definitions.ClimateDimensions.X,
     definitions.ClimateDimensions.Y
 ]
+
+_CHESS_SCAPE_GRID_SIZE_KM = 1
 
 _GROUND_STABILITY_NEAREST_JOIN_MAX_DISTANCE = 1000
 
@@ -1780,7 +1783,7 @@ def _calculate_spei(
             {definitions.ClimateDimensions.TIME: calibration_period}
         )
         # TODO (DJ): Investigate warning message RuntimeWarning overflow encountered
-        # TODO (DJ): Is there a way to make this process quicker? Currently takes a few hours
+        # TODO (DJ): Is there a way to make this process quicker? Currently takes 8 hours
         # for North
         spei_fitting_params = xclim.compute.stats.standardized_index_fit_params(
             da=calibration_wb,
@@ -2073,6 +2076,18 @@ def _wildfire_index(
                 config.paths.chess_scape_model_input("hurs", scenario)
             ) as rel_humidity,
         ):
+            # TODO (DJ): Move outside scenario loop when finished testing
+            fuel_susceptibility = _calculate_fuel_susceptibility(
+                config=config,
+                reference_grid=tasmax["tasmax"],
+            )
+
+            ignition_potential = _calculate_ignition_potential(
+                config=config,
+                boundary=boundary,
+                reference_grid=tasmax["tasmax"],
+            )
+
             tasmax_da = _convert_kelvin_to_celsius(tasmax["tasmax"])
             tasmin_da = _convert_kelvin_to_celsius(tasmin["tasmin"])
             precipitation_da = _convert_precip_to_mm_per_day(precipitation["pr"])
@@ -2087,11 +2102,12 @@ def _wildfire_index(
                 rel_humidity=rel_humidity_da,
             )
 
-            intensity = _calculate_climate_intensity(
+            fwi_intensity = _calculate_climate_intensity(
                 climate_data=fwi,
-                quantile=definitions.ExtremeWeatherSubHazards.WILDFIRE.get_frequency_threshold(),
+                quantile=definitions.ExtremeWeatherSubHazards.WILDFIRE.get_intensity_quantile(),
             )
-            frequency = _calculate_threshold_frequency(
+
+            fwi_frequency = _calculate_threshold_frequency(
                 climate_data=fwi,
                 thresholds={
                     definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
@@ -2102,29 +2118,29 @@ def _wildfire_index(
                 comparison="above",
             )
 
-            wildfire_agg = xr.Dataset(
+            fwi_agg = xr.Dataset(
                 data_vars={
-                    definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity: intensity,
+                    definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.intensity: fwi_intensity,
                     definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
-                        frequency[definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency],
+                        fwi_frequency[definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency],
                     definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency:
-                        frequency[definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency],
+                        fwi_frequency[definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency],
                 }
             )
 
-            wildfire_agg = _combine_climate_variables(
-                wildfire_agg,
+            fwi_agg = _combine_climate_variables(
+                fwi_agg,
                 variable_weights={
                     definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency:
                      definitions.WildfireSubHazards.VERY_HIGH_DANGER.get_weight(),
                     definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.frequency:
                      definitions.WildfireSubHazards.EXCEPTIONAL_DANGER.get_weight(),
                 },
-                output_name=definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
+                output_name=definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.frequency,
             )
 
-            wildfire_classified = _threshold_classify(
-                wildfire_agg,
+            fwi_classified = _threshold_classify(
+                fwi_agg,
                 thresholds=definitions.ExtremeWeatherSubHazards.WILDFIRE.get_thresholds(),
                 comparison={
                     definitions.ClimateExposureTypes.INTENSITY: "above",
@@ -2132,28 +2148,25 @@ def _wildfire_index(
                 },
             )
 
-            wildfire_index_ds = ccra_matrix_calculate(
-                wildfire_classified,
+            fwi_index_ds = ccra_matrix_calculate(
+                fwi_classified,
                 matrix_variables=[
-                    definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
-                    definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency
+                    definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.intensity,
+                    definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.frequency
                 ],
                 composite_range=(1, 5),
-                output_name=definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood,
+                output_name=definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.likelihood,
             )
 
-        # TODO (DJ): Calculate fuel susceptibility and ignition potential
-        # Classify these into 1-5 likelihood, and combine with wildfire index using matrix
-        # To obtain overall wildfire index
 
-        fuel_susceptibility = _calculate_fuel_susceptibility(
-            config=config
-        )
-
-        wildfire_index_df = wildfire_index_ds.to_dataframe().reset_index()
+        wildfire_index_df = fwi_index_ds.to_dataframe().reset_index()
 
         wildfire_index_df[definitions.GEOMETRY_COL] = [
-            cleaning_funcs.convert_point_to_grid(int(x), int(y), size=1000)
+            cleaning_funcs.convert_point_to_grid(
+                int(x),
+                int(y),
+                size=_CHESS_SCAPE_GRID_SIZE_KM * 1000
+            )
             for x, y in zip(
                 wildfire_index_df[definitions.ClimateDimensions.X],
                 wildfire_index_df[definitions.ClimateDimensions.Y],
@@ -2184,6 +2197,8 @@ def _wildfire_index(
             "Clipped wildfire index to boundary: %s grid squares removed.",
             len_before_filter - len(wildfire_index_gdf)
         )
+
+        # TODO (DJ): Assign likelihood 1 to areas with no fuel susceptibility, i.e. urban etc
 
         wildfire_index_gdf = _iterative_spatial_infilling(
             wildfire_index_gdf,
@@ -2262,6 +2277,7 @@ def _calculate_fwi(
 
     tas_noon = tasmin_da + (tasmax_da - tasmin_da) * 0.75
     tas_noon.attrs["units"] = "degC"
+    tas_noon.attrs["standard_name"] = "air_temperature"
 
     pr_noon = (
         precipitation_da
@@ -2273,11 +2289,9 @@ def _calculate_fwi(
 
     # TODO (DJ): Explicit assumption about noon wind speed
     wind_noon = wind_da
-
     rel_humidity_noon = rel_humidity_da
-    rel_humidity_noon.attrs["units"] = "%" # TODO (DJ): Check rel humidity default units
 
-    _dc, _dmc, _ffmc, _isi, _bui, fwi = xclim.indicators.atmos.cffwis_indices(
+    cffwis = xclim.indicators.atmos.cffwis_indices(
         tas=tas_noon,
         pr=pr_noon,
         sfcWind=wind_noon,
@@ -2288,17 +2302,142 @@ def _calculate_fwi(
         dry_start="CFS", # Canadian Forest Service
     )
 
-    return fwi
+    return cffwis["fwi"]
+
 
 
 def _calculate_fuel_susceptibility(
     config: model_config.Config,
+    reference_grid: xr.DataArray,
 ) -> xr.DataArray:
-    """Calculate the fuel susceptibility index for wildfire risk."""
-    # Use land cover to determine fuel susceptibility based on rules
-    # 1km raster data
-    # Maybe look at surrounding grid squares too before fully ruling out an area
-    land_cover = gpd.read_file(config.paths.)
+    """Calculate 1-5 fuel susceptibility from 1km dominant aggregate land cover."""
+    LOG.info("Calculating fuel susceptibility...")
+    with rasterio.open(
+        config.hazards.extreme_weather.wildfire.land_cover.path(config.paths.raw_input)
+    ) as src:
+        if src.crs is None:
+            raise ValueError("Land cover raster has no CRS")
+        if src.crs.to_string() != definitions.BNG_CRS:
+            raise ValueError(
+                f"Land cover raster CRS must be {definitions.BNG_CRS}, got {src.crs}"
+            )
+
+        land_cover_data = src.read(1, masked=True).astype(float)
+        land_cover_arr = land_cover_data.filled(np.nan)
+
+        # c and f are origin coordinates, a and e are pixel width and height
+        x_coords = src.transform.c + src.transform.a * (np.arange(src.width) + 0.5)
+        y_coords = src.transform.f + src.transform.e * (np.arange(src.height) + 0.5)
+
+    land_cover = xr.DataArray(
+        land_cover_arr,
+        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X),
+        coords={
+            definitions.ClimateDimensions.Y: y_coords,
+            definitions.ClimateDimensions.X: x_coords,
+        },
+    )
+
+    fuel_susceptibility = xr.full_like(land_cover, fill_value=np.nan, dtype=float)
+    for class_value, flammability_score in (
+        definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.get_fuel_susceptibility_map().items()
+    ):
+        fuel_susceptibility = xr.where(
+            land_cover == class_value,
+            flammability_score,
+            fuel_susceptibility,
+        )
+
+    # Map 1km land cover raster grid onto exact 1km reference grid from CHESS-SCAPE
+    len_before_filter = fuel_susceptibility.size
+    fuel_susceptibility = fuel_susceptibility.interp(
+        x=reference_grid[definitions.ClimateDimensions.X],
+        y=reference_grid[definitions.ClimateDimensions.Y],
+        method="nearest",
+    )
+    fuel_susceptibility = fuel_susceptibility.where(reference_grid.notnull())  # noqa: PD004
+    LOG.debug(
+        "Fuel susceptibility grid filtered from %s to %s cells based on reference grid.",
+        f"{len_before_filter:,}",
+        f"{fuel_susceptibility.size:,}",
+    )
+    fuel_susceptibility.name = definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY
+
+    return fuel_susceptibility
+
+
+def _calculate_ignition_potential(
+    config: model_config.Config,
+    boundary: gpd.GeoDataFrame,
+    reference_grid: xr.DataArray,
+) -> xr.DataArray:
+    """Calculate the ignition potential based on proximity to IMD and footpaths."""
+    LOG.info("Calculating ignition potential...")
+    # 1. Load IMD data and filter for bottom 30% decile
+    # 2. Load LSOA geometries and merge with filtered IMD data.
+    # 3. Load minor roads and spatial join with grid
+    # 4. Load waylines and spatial join with grid
+    # 5. Calculate summary stats for each grid
+    # 6. Combine with weighted sum into single ignition potential measure, and classify 1-5
+    with zipfile.ZipFile(
+        config.paths.raw_input / config.hazards.extreme_weather.wildfire.imd.zip_path
+    ) as zf, zf.open(config.hazards.extreme_weather.wildfire.imd.file_path.as_posix()) as f:
+        imd = pd.read_csv(
+            f,
+            usecols=[definitions.IMD.LSOA_CODE, definitions.IMD.DECILE]
+        )
+    # Most deprived areas most likely to have high pop density, minimal accessible greenspace
+    # and less mobility, hence highest ignition risk
+    imd_bottom_30 = imd[imd[definitions.IMD.DECILE] <= definitions.IMD.ignition_upper_bound()]
+    lsoa = gpd.read_file(
+        config.paths.raw_input / config.hazards.extreme_weather.wildfire.lsoa,
+        columns=[definitions.LSOA.CODE, definitions.GEOMETRY_COL],
+        mask=boundary
+    )
+    imd_bottom_30 = imd_bottom_30.merge(
+        lsoa,
+        left_on=definitions.IMD.LSOA_CODE,
+        right_on=definitions.LSOA.CODE,
+        how="inner",
+    )
+    imd_bottom_30 = gpd.GeoDataFrame(
+        imd_bottom_30,
+        geometry=definitions.GEOMETRY_COL,
+        crs=lsoa.crs,
+    )
+
+    imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
+
+    os_road = gpd.read_file(
+        config.infrastructure.road.os_road.path(config.paths.raw_input),
+        layer=definitions.OSRoadCols.get_layer_name(),
+        columns=[definitions.OSRoadCols.ROAD_FUNCTION, definitions.GEOMETRY_COL],
+        mask=boundary
+    )
+    minor_roads = os_road[
+        os_road[definitions.OSRoadCols.ROAD_FUNCTION].isin(
+            definitions.OSRoadCols.get_minor_road_functions()
+        ),
+    ]
+
+    mastermap_paths = gpd.read_file(
+        config.hazards.wildfire.mastermap_paths.path(config.paths.raw_input),
+        layer=definitions.MasterMapPaths.get_layer_name(),
+        columns=[
+            definitions.MasterMapPaths.LENGTH,
+            definitions.MasterMapPaths.PROVENANCE,
+            definitions.GEOMETRY_COL
+        ],
+        mask=boundary
+    )
+
+    rural_moorland_paths = mastermap_paths[
+        mastermap_paths[definitions.MasterMapPaths.PROVENANCE].isin(
+            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
+        )
+    ]
+
+    LOG.info("Placeholder")
 
 ### FLOODING
 

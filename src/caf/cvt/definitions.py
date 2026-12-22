@@ -533,11 +533,13 @@ class StormSubHazards(RiskColumn):
         }[self]
 
 
-class WildfireSubHazards(enum.StrEnum):
+class WildfireSubHazards(RiskColumn):
     """Definitions for wildfire subhazards."""
 
     VERY_HIGH_DANGER = "very_high_danger"
     EXCEPTIONAL_DANGER = "exceptional_danger"
+    FIRE_WEATHER_INDEX = "fire_weather_index"
+    FUEL_SUSCEPTIBILITY = "fuel_susceptibility"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a wildfire subhazard."""
@@ -556,6 +558,21 @@ class WildfireSubHazards(enum.StrEnum):
             WildfireSubHazards.VERY_HIGH_DANGER: 17.35,
             WildfireSubHazards.EXCEPTIONAL_DANGER: 52.36,
         }[self]
+
+    def get_fuel_susceptibility_map(self) -> dict[int, float]:
+        """Return the fuel susceptibility mapping for a wildfire subhazard."""
+        return {
+            1: 4,  # Broadleaf woodland
+            2: 5,  # Coniferous woodland
+            3: 3,  # Arable and horticulture
+            4: 2,  # Improved grassland
+            5: 3,  # Semi-natural grassland
+            6: 5,  # Mountain, heath, bog
+            7: 1,  # Saltwater
+            8: 1,  # Freshwater
+            9: 1,  # Coastal
+            10: 1,  # Built-up areas and gardens
+        }
 
 
 class ConsequenceCols(RiskColumn):
@@ -657,6 +674,18 @@ class OSRoadCols(enum.StrEnum):
     def get_layer_name(cls) -> str:
         """Return the name of the layer for OS roads."""
         return "road_link"
+
+    @classmethod
+    def get_minor_road_functions(cls) -> list[str]:
+        """Return the list of road functions considered minor roads."""
+        return [
+            "B Road",
+            "Local Access Road",
+            "Local Road",
+            "Minor Road",
+            "Restricted Local Access Road",
+            "Secondary Access Road"
+        ]
 
 
 class NoHAMRoadCols(enum.StrEnum):
@@ -874,6 +903,30 @@ class MasterMapFunctionTheme(enum.StrEnum):
     AIR_TRANSPORT = "Air Transport"
 
 
+class MasterMapPaths(enum.StrEnum):
+    """MasterMap paths definitions."""
+
+    LENGTH = "length"
+    PROVENANCE = "provenance"
+
+    @classmethod
+    def get_layer_name(cls) -> str:
+        """Return the name of the layer for MasterMap paths."""
+        return "path_link"
+
+    @classmethod
+    def get_rural_moorland_path_provenance(cls) -> list[str]:
+        """Return the provenance string for rural moorland paths."""
+        return [
+            "OS Rural And OS Height",
+            "OS Moorland And OS Height",
+            "OS Moorland And Interpolated OS Height",
+            "OS Moorland And Low Confidence OS Height",
+            "OS Rural And Low Confidence OS Height",
+            "OS Rural And Interpolated OS Height",
+        ]
+
+
 class NationalCycleNetworkCols(enum.StrEnum):
     """Column definitions for the National Cycle Network."""
 
@@ -931,6 +984,26 @@ class OSRoadLookupCols(enum.StrEnum):
 
     MASTERMAP_ID = "Roadlink_Id"
     OS_OPEN_ROADS_ID = "OSOpenRoads_RoadLinkIdentifier"
+
+
+class IMD(enum.StrEnum):
+    """Index of Multiple Deprivation column definitions."""
+
+    LSOA_CODE = "LSOA code (2021)"
+    DECILE = (
+        "Index of Multiple Deprivation (IMD) Decile (where 1 is most deprived 10% of LSOAs)"
+    )
+
+    @classmethod
+    def ignition_upper_bound(cls) -> int:
+        """Return the upper bound for ignition potential based on IMD decile."""
+        return 3
+
+
+class LSOA(enum.StrEnum):
+    """LSOA column definitions."""
+
+    CODE = "CODE"
 
 
 class ColourMaps(enum.StrEnum):
