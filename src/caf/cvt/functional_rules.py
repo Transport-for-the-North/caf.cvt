@@ -4,6 +4,7 @@
 import functools
 import logging
 import pathlib
+import typing
 import warnings
 import zipfile
 
@@ -2055,7 +2056,7 @@ def _wildfire_index(
 ) -> gpd.GeoDataFrame:
     """Calculate the wildfire index using the Canadian Fire Weather Index."""
     LOG.info("Calculating wildfire index...")
-    wildfire_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
+    fwi_index = gpd.GeoDataFrame(geometry=[], crs=definitions.BNG_CRS)
 
     for scenario in definitions.Scenarios:
         LOG.info("Processing scenario: %s", scenario)
@@ -2076,18 +2077,6 @@ def _wildfire_index(
                 config.paths.chess_scape_model_input("hurs", scenario)
             ) as rel_humidity,
         ):
-            # TODO (DJ): Move outside scenario loop when finished testing
-            fuel_susceptibility = _calculate_fuel_susceptibility(
-                config=config,
-                reference_grid=tasmax["tasmax"],
-            )
-
-            ignition_potential = _calculate_ignition_potential(
-                config=config,
-                boundary=boundary,
-                reference_grid=tasmax["tasmax"],
-            )
-
             tasmax_da = _convert_kelvin_to_celsius(tasmax["tasmax"])
             tasmin_da = _convert_kelvin_to_celsius(tasmin["tasmin"])
             precipitation_da = _convert_precip_to_mm_per_day(precipitation["pr"])
@@ -2159,28 +2148,28 @@ def _wildfire_index(
             )
 
 
-        wildfire_index_df = fwi_index_ds.to_dataframe().reset_index()
+        fwi_index_df = fwi_index_ds.to_dataframe().reset_index()
 
-        wildfire_index_df[definitions.GEOMETRY_COL] = [
+        fwi_index_df[definitions.GEOMETRY_COL] = [
             cleaning_funcs.convert_point_to_grid(
                 int(x),
                 int(y),
                 size=_CHESS_SCAPE_GRID_SIZE_KM * 1000
             )
             for x, y in zip(
-                wildfire_index_df[definitions.ClimateDimensions.X],
-                wildfire_index_df[definitions.ClimateDimensions.Y],
+                fwi_index_df[definitions.ClimateDimensions.X],
+                fwi_index_df[definitions.ClimateDimensions.Y],
                 strict=False
             )
         ]
 
-        wildfire_index_gdf = gpd.GeoDataFrame(
-            wildfire_index_df,
+        fwi_index_gdf = gpd.GeoDataFrame(
+            fwi_index_df,
             geometry=definitions.GEOMETRY_COL,
             crs=definitions.BNG_CRS
         )
 
-        wildfire_index_gdf = wildfire_index_gdf.drop(
+        fwi_index_gdf = fwi_index_gdf.drop(
             columns=[
                 # TODO (DJ): Consider keeping all calculation contributing columns
                 definitions.WildfireSubHazards.VERY_HIGH_DANGER.frequency,
@@ -2189,43 +2178,59 @@ def _wildfire_index(
             errors="ignore"
         )
 
-        len_before_filter = len(wildfire_index_gdf)
-        wildfire_index_gdf = wildfire_index_gdf[
-            wildfire_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
+        len_before_filter = len(fwi_index_gdf)
+        fwi_index_gdf = fwi_index_gdf[
+            fwi_index_gdf.geometry.intersects(boundary.geometry.iloc[0])
         ]
         LOG.debug(
             "Clipped wildfire index to boundary: %s grid squares removed.",
-            len_before_filter - len(wildfire_index_gdf)
+            len_before_filter - len(fwi_index_gdf)
         )
 
-        # TODO (DJ): Assign likelihood 1 to areas with no fuel susceptibility, i.e. urban etc
-
-        wildfire_index_gdf = _iterative_spatial_infilling(
-            wildfire_index_gdf,
+        fwi_index_gdf = _iterative_spatial_infilling(
+            fwi_index_gdf,
             variables=[
-                definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity,
-                definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency,
-                definitions.ExtremeWeatherSubHazards.WILDFIRE.likelihood,
+                definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.intensity,
+                definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.frequency,
+                definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.likelihood,
             ],
         ).round() # Round averaged values to nearest int, rounding down when exactly halfway
 
         rename_cols = {
             col: f"{col}_{scenario}"
-            for col in wildfire_index_gdf.columns
+            for col in fwi_index_gdf.columns
             if col not in _INDEX_KEY_COLUMNS
         }
 
-        wildfire_index_gdf = wildfire_index_gdf.rename(columns=rename_cols)
+        fwi_index_gdf = fwi_index_gdf.rename(columns=rename_cols)
 
-        if wildfire_index.empty:
-            wildfire_index = wildfire_index_gdf.copy()
+        if fwi_index.empty:
+            fwi_index = fwi_index_gdf.copy()
         else:
-            wildfire_index = wildfire_index.merge(
-                wildfire_index_gdf,
+            fwi_index = fwi_index.merge(
+                fwi_index_gdf,
                 on=_INDEX_KEY_COLUMNS,
                 how="inner",
                 validate="one_to_one"
             )
+
+
+    fuel_susceptibility = _calculate_fuel_susceptibility(
+        config=config,
+        reference_grid=tasmax_da,
+    )
+
+    ignition_potential = _calculate_ignition_potential(
+        config=config,
+        boundary=boundary,
+        reference_grid=fwi_index[[
+            definitions.ClimateDimensions.X,
+            definitions.ClimateDimensions.Y,
+            definitions.GEOMETRY_COL
+        ]],
+    )
+
+    # TODO (DJ): Assign likelihood 1 to areas with no fuel susceptibility, i.e. urban etc
 
     _validate_index(
         wildfire_index,
@@ -2266,36 +2271,25 @@ def _calculate_fwi(
     rel_humidity: xr.DataArray,
 ) -> xr.DataArray:
     """Calculate the Canadian Fire Weather Index (FWI)."""
-    tasmax_da, tasmin_da, precipitation_da, wind_da, rel_humidity_da = xr.align(
-        tasmax,
-        tasmin,
-        precipitation,
-        wind,
-        rel_humidity,
-        join="exact",
-    )
-
-    tas_noon = tasmin_da + (tasmax_da - tasmin_da) * 0.75
+    tas_noon = tasmin + (tasmax - tasmin) * 0.75
     tas_noon.attrs["units"] = "degC"
     tas_noon.attrs["standard_name"] = "air_temperature"
 
     pr_noon = (
-        precipitation_da
+        precipitation
         .shift({definitions.ClimateDimensions.TIME: 1})
         .fillna(0.0)
-        * 0.5 + precipitation_da * 0.5
+        * 0.5 + precipitation * 0.5
     )
     pr_noon.attrs["units"] = "mm d-1"
 
     # TODO (DJ): Explicit assumption about noon wind speed
-    wind_noon = wind_da
-    rel_humidity_noon = rel_humidity_da
 
     cffwis = xclim.indicators.atmos.cffwis_indices(
         tas=tas_noon,
         pr=pr_noon,
-        sfcWind=wind_noon,
-        hurs=rel_humidity_noon,
+        sfcWind=wind, # Assuming daily mean wind speed = noon wind speed
+        hurs=rel_humidity, # Assuming daily mean relative humidity = noon relative humidity
         lat=tas_noon.lat,
         season_method="WF93", # Wotton & Flannigan style
         overwintering=True, # Ensure the FWI calculation accounts for winter conditions
@@ -2369,16 +2363,10 @@ def _calculate_fuel_susceptibility(
 def _calculate_ignition_potential(
     config: model_config.Config,
     boundary: gpd.GeoDataFrame,
-    reference_grid: xr.DataArray,
+    reference_grid: gpd.GeoDataFrame,
 ) -> xr.DataArray:
     """Calculate the ignition potential based on proximity to IMD and footpaths."""
     LOG.info("Calculating ignition potential...")
-    # 1. Load IMD data and filter for bottom 30% decile
-    # 2. Load LSOA geometries and merge with filtered IMD data.
-    # 3. Load minor roads and spatial join with grid
-    # 4. Load waylines and spatial join with grid
-    # 5. Calculate summary stats for each grid
-    # 6. Combine with weighted sum into single ignition potential measure, and classify 1-5
     with zipfile.ZipFile(
         config.paths.raw_input / config.hazards.extreme_weather.wildfire.imd.zip_path
     ) as zf, zf.open(config.hazards.extreme_weather.wildfire.imd.file_path.as_posix()) as f:
@@ -2408,36 +2396,168 @@ def _calculate_ignition_potential(
 
     imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
 
-    os_road = gpd.read_file(
-        config.infrastructure.road.os_road.path(config.paths.raw_input),
-        layer=definitions.OSRoadCols.get_layer_name(),
+    ignition_grid = _get_variable_coincidence(
+        path=config.infrastructure.road.os_road.path(config.paths.raw_input),
+        layer_name=definitions.OSRoadCols.get_layer_name(),
         columns=[definitions.OSRoadCols.ROAD_FUNCTION, definitions.GEOMETRY_COL],
-        mask=boundary
-    )
-    minor_roads = os_road[
-        os_road[definitions.OSRoadCols.ROAD_FUNCTION].isin(
+        boundary=boundary,
+        reference_grid=reference_grid,
+        agg_type="length_m",
+        variable_name="minor_roads",
+        filter_mask=lambda data: data[definitions.OSRoadCols.ROAD_FUNCTION].isin(
             definitions.OSRoadCols.get_minor_road_functions()
         ),
-    ]
+    )
 
-    mastermap_paths = gpd.read_file(
-        config.hazards.wildfire.mastermap_paths.path(config.paths.raw_input),
-        layer=definitions.MasterMapPaths.get_layer_name(),
+    ignition_grid = _get_variable_coincidence(
+        path=config.hazards.extreme_weather.wildfire.mastermap_paths.path(config.paths.raw_input),
+        layer_name=definitions.MasterMapPaths.get_layer_name(),
         columns=[
             definitions.MasterMapPaths.LENGTH,
             definitions.MasterMapPaths.PROVENANCE,
             definitions.GEOMETRY_COL
         ],
+        boundary=boundary,
+        reference_grid=ignition_grid,
+        agg_type="length_m",
+        variable_name="rural_moorland_paths",
+        filter_mask=lambda data: data[definitions.MasterMapPaths.PROVENANCE].isin(
+            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
+        ),
+    )
+
+    imd_intersection = gpd.overlay(
+        reference_grid,
+        imd_bottom_30[[definitions.GEOMETRY_COL]],
+        how="intersection",
+        keep_geom_type=False,
+    )
+    imd_area_by_cell = (
+        imd_intersection
+        .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
+        .geometry.area.sum()
+        .rename("imd_area_m2")
+    )
+    ignition_grid = ignition_grid.merge(
+        imd_area_by_cell,
+        on=[definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y],
+        how="left",
+    )
+    ignition_grid["imd_area_m2"] = ignition_grid["imd_area_m2"].fillna(0.0)
+
+    ignition_grid["imd_score"] = _score_positive_metric(ignition_grid["imd_share"])
+    ignition_grid["minor_roads_score"] = _score_positive_metric(
+        ignition_grid["minor_roads_density_km_km2"]
+    )
+    ignition_grid["paths_score"] = _score_positive_metric(ignition_grid["path_density_km_km2"])
+
+    imd_weight = 0.30
+    minor_roads_weight = 0.35
+    paths_weight = 0.35
+    ignition_grid["ignition_weighted_score"] = (
+        ignition_grid["imd_score"] * imd_weight
+        + ignition_grid["minor_roads_score"] * minor_roads_weight
+        + ignition_grid["paths_score"] * paths_weight
+    )
+    ignition_grid["ignition_potential"] = pd.cut(
+        ignition_grid["ignition_weighted_score"],
+        bins=_SCORE_BINS,
+        labels=_SCORE_LABELS,
+        include_lowest=True,
+    ).astype(int)
+
+    ignition_potential = (
+        ignition_grid.set_index([definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X])[
+            "ignition_potential"
+        ].to_xarray().astype(float)
+    )
+    ignition_potential = ignition_potential.transpose(
+        definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X
+    )
+    ignition_potential = ignition_potential.reindex(
+        {
+            definitions.ClimateDimensions.Y: reference_grid[definitions.ClimateDimensions.Y],
+            definitions.ClimateDimensions.X: reference_grid[definitions.ClimateDimensions.X],
+        }
+    )
+    ignition_potential.name = "ignition_potential"
+
+    return ignition_potential
+
+
+def _get_variable_coincidence(
+    path: pathlib.Path,
+    layer_name: str,
+    columns: list[str],
+    boundary: gpd.GeoDataFrame,
+    reference_grid: gpd.GeoDataFrame,
+    agg_type: str, # Aggregation type, either "area_m2" or "length_m"
+    variable_name: str,
+    filter_mask: pd.Series | typing.Callable[[gpd.GeoDataFrame], pd.Series] | None = None
+) -> gpd.GeoDataFrame:
+    """Load and combine geospatial data with reference grid to aggregate area/length."""
+    data = gpd.read_file(
+        path,
+        layer=layer_name,
+        columns=columns,
         mask=boundary
     )
 
-    rural_moorland_paths = mastermap_paths[
-        mastermap_paths[definitions.MasterMapPaths.PROVENANCE].isin(
-            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
-        )
-    ]
+    if callable(filter_mask):
+        data = data[filter_mask(data)]
+    elif filter_mask is not None:
+        data = data[filter_mask]
 
-    LOG.info("Placeholder")
+    data = data.to_crs(definitions.BNG_CRS)
+    data_intersection = gpd.overlay(
+        reference_grid,
+        data[[definitions.GEOMETRY_COL]],
+        how="intersection",
+        keep_geom_type=False,
+    )
+    if agg_type == "area_m2":
+        data_by_cell = (
+            data_intersection
+            .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
+            .geometry.area.sum()
+            .rename(f"{variable_name}_{agg_type}")
+        )
+    elif agg_type == "length_m":
+        data_by_cell = (
+            data_intersection
+            .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
+            .geometry.length.sum()
+            .rename(f"{variable_name}_{agg_type}")
+        )
+    else:
+        raise ValueError("agg_type must be either 'area_m2' or 'length_m'")
+
+    ignition_grid = reference_grid.merge(
+        data_by_cell,
+        on=[definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y],
+        how="left",
+    )
+    ignition_grid[f"{variable_name}_{agg_type}"] = (
+        ignition_grid[f"{variable_name}_{agg_type}"].fillna(0.0)
+    )
+    return ignition_grid
+
+
+
+def _score_positive_metric(metric: pd.Series) -> pd.Series:
+    scores = pd.Series(1, index=metric.index, dtype=int)
+    positive = metric > 0
+    if positive.any():
+        positive_pct = metric[positive].rank(method="average", pct=True)
+        scores.loc[positive_pct[positive_pct <= 0.25].index] = 2
+        scores.loc[
+            positive_pct[(positive_pct > 0.25) & (positive_pct <= 0.50)].index
+        ] = 3
+        scores.loc[
+            positive_pct[(positive_pct > 0.50) & (positive_pct <= 0.75)].index
+        ] = 4
+        scores.loc[positive_pct[positive_pct > 0.75].index] = 5
+    return scores
 
 ### FLOODING
 
