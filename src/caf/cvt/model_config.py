@@ -12,19 +12,14 @@ from caf.cvt import definitions
 from caf.cvt import infrastructure as infrastructure_
 from caf.cvt.definitions import (
     AssetTypes,
-    DroughtCols,
-    ExtremeColdCols,
-    ExtremeHeatCols,
-    ExtremeWeatherLikelihoodCols,
-    FloodingLikelihoodCols,
-    FloodingTypes,
-    GroundStabilityLikelihoodCols,
-    MainHazardLikelihoodCols,
+    ExtremeWeatherSubHazards,
+    FloodingSubHazards,
+    GroundStabilitySubHazards,
+    MainHazards,
     OSRailStructure,
     OSRoadStructure,
     RiskColumn,
     Scenarios,
-    StormCols,
 )
 
 LOG = logging.getLogger(__name__)
@@ -103,51 +98,6 @@ class PathConfig(ctk.BaseConfig):
         "flooding_model_input": ("hazard_model_input", "Flooding", True),
         "ground_stability_model_input": ("hazard_model_input", "Ground Stability", True),
         "coastal_erosion_model_input": ("hazard_model_input", "Coastal Erosion", True),
-        "hazard_grid_model_input": ("extreme_weather_model_input", "hazard_grid.gpkg", False),
-        "summer_max_temperature_model_input": (
-            "extreme_weather_model_input",
-            "summer_max_temperature_change.csv",
-            False,
-        ),
-        "winter_min_temperature_model_input": (
-            "extreme_weather_model_input",
-            "winter_min_temperature_change.csv",
-            False,
-        ),
-        "summer_precipitation_model_input": (
-            "extreme_weather_model_input",
-            "summer_precipitation_change.csv",
-            False,
-        ),
-        "winter_precipitation_model_input": (
-            "extreme_weather_model_input",
-            "winter_precipitation_change.csv",
-            False,
-        ),
-        "rain_days_model_input": ("extreme_weather_model_input", "10mm_rain_days.gpkg", False),
-        "drought_severity_index_model_input": (
-            "extreme_weather_model_input",
-            "drought_severity_index.gpkg",
-            False,
-        ),
-        "hot_summer_days_model_input": (
-            "extreme_weather_model_input",
-            "hot_summer_days.csv",
-            False,
-        ),
-        "extreme_summer_days_model_input": (
-            "extreme_weather_model_input",
-            "extreme_summer_days.csv",
-            False,
-        ),
-        "frost_days_model_input": ("extreme_weather_model_input", "frost_days.csv", False),
-        "icing_days_model_input": ("extreme_weather_model_input", "icing_days.csv", False),
-        "wind_speed_model_input": ("extreme_weather_model_input", "wind_speed.gpkg", False),
-        "wind_driven_rain_model_input": (
-            "extreme_weather_model_input",
-            "wind_driven_rain_index.gpkg",
-            False,
-        ),
         "groundwater_flooding_model_input": (
             "flooding_model_input",
             "groundwater.gpkg",
@@ -169,9 +119,34 @@ class PathConfig(ctk.BaseConfig):
             "nexus_metro_demand.gpkg",
             False,
         ),
-        "extreme_weather_risk_model_interim_output": (
+        "extreme_weather_index_model_interim_output": (
             "model_interim_output",
-            "extreme_weather_risk.gpkg",
+            "extreme_weather_index.gpkg",
+            False,
+        ),
+        "extreme_heat_index_model_interim_output": (
+            "model_interim_output",
+            "extreme_heat_index.gpkg",
+            False,
+        ),
+        "cold_weather_index_model_interim_output": (
+            "model_interim_output",
+            "cold_weather_index.gpkg",
+            False,
+        ),
+        "drought_index_model_interim_output": (
+            "model_interim_output",
+            "drought_index.gpkg",
+            False,
+        ),
+        "storm_index_model_interim_output": (
+            "model_interim_output",
+            "storm_index.gpkg",
+            False,
+        ),
+        "wildfire_index_model_interim_output": (
+            "model_interim_output",
+            "wildfire_index.gpkg",
             False,
         ),
         "flooding_risk_vector_overlay_model_interim_output": (
@@ -246,13 +221,14 @@ class PathConfig(ctk.BaseConfig):
         "flooding_audit": ("functional_rules_audit", "Flooding", True),
         "ground_stability_audit": ("functional_rules_audit", "Ground Stability", True),
         "coastal_erosion_audit": ("functional_rules_audit", "Coastal Erosion", True),
-        "extreme_heat_audit": ("extreme_weather_audit", "Extreme Heat Risk Index", True),
-        "extreme_cold_audit": ("extreme_weather_audit", "Extreme Cold Risk Index", True),
-        "storm_audit": ("extreme_weather_audit", "Storm Risk Index", True),
-        "drought_audit": ("extreme_weather_audit", "Drought Risk Index", True),
+        "extreme_heat_audit": ("extreme_weather_audit", "Extreme Heat Likelihood Index", True),
+        "cold_weather_audit": ("extreme_weather_audit", "Cold Weather Likelihood Index", True),
+        "storm_audit": ("extreme_weather_audit", "Storm Likelihood Index", True),
+        "drought_audit": ("extreme_weather_audit", "Drought Likelihood Index", True),
+        "wildfire_audit": ("extreme_weather_audit", "Wildfire Likelihood Index", True),
         "extreme_weather_index_audit": (
             "extreme_weather_audit",
-            "Extreme Weather Risk Index",
+            "Extreme Weather Likelihood Index",
             True,
         ),
         "road_layering_audit": ("layering_audit", "Road", True),
@@ -358,7 +334,7 @@ class PathConfig(ctk.BaseConfig):
         return sorted({*super().__dir__(), *self._PATH_SPECS})
 
     def flooding_type_scenario_model_input(
-        self, flooding_type: FloodingTypes, scenario: Scenarios
+        self, flooding_type: FloodingSubHazards, scenario: Scenarios
     ) -> pathlib.Path:
         """Return flooding model input path based on flooding type and scenario."""
         return self.flooding_model_input / f"{flooding_type}_{scenario}.gpkg"
@@ -368,7 +344,7 @@ class PathConfig(ctk.BaseConfig):
         return self.model_interim_output / f"flooding_tiles_{tile_size}m.gpkg"
 
     def geosure_model_input(
-        self, geohazard: GroundStabilityLikelihoodCols | None
+        self, geohazard: GroundStabilitySubHazards | None
     ) -> pathlib.Path:
         """Return GeoSure model input path based on the geohazard."""
         if geohazard is not None:
@@ -381,6 +357,10 @@ class PathConfig(ctk.BaseConfig):
             self.coastal_erosion_model_input
             / f"national_coastal_erosion_risk_mapping_smp_{year}_70CC.gpkg"
         )
+
+    def chess_scape_model_input(self, variable: str, scenario: str) -> pathlib.Path:
+        """Return CHESS-SCAPE model input path based on variable and scenario."""
+        return self.extreme_weather_model_input / f"{variable}_{scenario}.nc"
 
 
 class OtherInput(ctk.BaseConfig):
@@ -411,51 +391,17 @@ class OtherInput(ctk.BaseConfig):
         return v
 
 
-class ExtremeWeather(ctk.BaseConfig):
-    """Configuration for extreme weather data.
+class WeatherGenerator(ctk.BaseConfig):
+    """Configuration for the weather generator outputs.
 
     Attributes
     ----------
-    wind_spd_current : pathlib.Path
-        Path to the current wind speed data.
-    wind_spd_future : pathlib.Path
-        Path to the future wind speed data.
-    rain_days : ZipFileEntry
-        Configuration for rain days zip file entry.
-    extreme_summer_days : ZipFileEntry
-        Configuration for extreme summer days zip file entry.
-    frost_days : ZipFileEntry
-        Configuration for frost days zip file entry.
-    hot_days : ZipFileEntry
-        Configuration for hot days zip file entry.
-    icing_days : ZipFileEntry
-        Configuration for icing days zip file entry.
-    wdr_index : ZipFileEntry
-        Configuration for WDR index zip file entry.
-    drought_index : ZipFileEntry
-        Configuration for drought index zip file entry.
-    max_temp_summer : ZipFileEntry
-        Configuration for max temperature summer zip file entry.
-    precip_summer : ZipFileEntry
-        Configuration for precipitation summer zip file entry.
-    min_temp_winter : ZipFileEntry
-        Configuration for min temperature winter zip file entry.
-    precip_winter : ZipFileEntry
-        Configuration for precipitation winter zip file entry.
+    hourly_rainfall : pathlib.Path
+        Path to the hourly rainfall data.
     """
 
-    wind_speed: dict[str, pathlib.Path]
-    rain_days: pathlib.Path
-    extreme_summer_days: pathlib.Path
-    frost_days: pathlib.Path
-    hot_days: pathlib.Path
-    icing_days: pathlib.Path
-    wdr_index: pathlib.Path
-    drought_index: pathlib.Path
-    max_temp_summer: pathlib.Path
-    precip_summer: pathlib.Path
-    min_temp_winter: pathlib.Path
-    precip_winter: pathlib.Path
+    hourly_rainfall: pathlib.Path
+
 
 
 class PremiumGeoSureEntry(ctk.BaseConfig):
@@ -538,23 +484,56 @@ class Flooding(ctk.BaseConfig):
         return v
 
 
+class Wildfire(ctk.BaseConfig):
+    """Configuration for wildfire data.
+
+    Attributes
+    ----------
+    land_cover : pathlib.Path
+        Configuration for the land cover data used for wildfire calculations.
+    imd : definitions.ZipFileEntry
+        Configuration for the IMD data used for ignition potential calculations.
+    lsoa : pathlib.Path
+        Configuration for the LSOA geometries used for ignition potential calculations.
+    mastermap_paths: definitions.ZipFileEntry
+        Configuration for the mastermap paths used for wildfire calculations.
+    """
+
+    land_cover: definitions.ZipFileEntry
+    imd: definitions.ZipFileEntry
+    lsoa: pathlib.Path
+    mastermap_paths: definitions.ZipFileEntry
+
+
+class ExtremeWeather(ctk.BaseConfig):
+    """Configuration for extreme weather data.
+
+    Attributes
+    ----------
+    wildfire : dict[str, pathlib.Path]
+        Configuration for wildfire data, including land cover.
+    """
+
+    wildfire: Wildfire
+
+
 class HazardsConfig(ctk.BaseConfig):
     """Configuration for hazard data.
 
     Attributes
     ----------
-    coastal_erosion : ZipFileEntry
-        Configuration for coastal erosion zip file entry.
     extreme_weather : ExtremeWeather
         Configuration for extreme weather data.
+    coastal_erosion : ZipFileEntry
+        Configuration for coastal erosion zip file entry.
     flooding : Flooding
         Configuration for flooding data.
     ground_stability : GroundStability
         Configuration for ground stability data.
     """
 
-    coastal_erosion: definitions.ZipFileEntry
     extreme_weather: ExtremeWeather
+    coastal_erosion: definitions.ZipFileEntry
     flooding: Flooding
     ground_stability: GroundStability
 
@@ -768,6 +747,46 @@ class SwitchConfig(ctk.BaseConfig):
         return self
 
 
+class ChessScapeConfig(ctk.BaseConfig):
+    """Configuration for CHESS-SCAPE parameters.
+
+    Attributes
+    ----------
+    token : str | None = None
+        Pre-generated CEDA API token, if available.
+    token_expiry : str | None = None
+        Expiry date of the pre-generated CEDA API token.
+    token_url : str
+        URL to obtain the CEDA API token.
+    username : str
+        Username for CEDA API authentication.
+    password : str
+        Password for CEDA API authentication.
+    max_access_retries : int
+        Maximum number of retries for accessing a CHESS-SCAPE dataset.
+    sentinel : float
+        Sentinel value used in CHESS-SCAPE datasets.
+    variables : list[str]
+        List of CHESS-SCAPE climate variables to process.
+    """
+
+    token: str | None = None
+    token_expiry: str | None = None
+    token_url: str
+    username: str
+    password: str
+    max_access_retries: int
+    sentinel: float
+    variables: list[str]
+
+    # Empty yaml values are loaded as strings, so need to convert to None
+    @pydantic.field_validator("token", "token_expiry", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v: str) -> str | None:
+        if v == "":
+            return None
+        return v
+
 class ParameterConfig(ctk.BaseConfig):
     """Configuration for model parameters.
 
@@ -781,6 +800,14 @@ class ParameterConfig(ctk.BaseConfig):
         boundary data). Should be empty if running for a STB rather than CA.
     user_classes : RoadUserClassConfig
         User class labels for NoHAM and model roads demand processing.
+    noham_road_id_threshold : int
+        Threshold for NoHAM road IDs.
+    score_min : float
+        Minimum score for risk calculation.
+    score_max : float
+        Maximum score for risk calculation.
+    chess_scape : ChessScapeConfig
+        Configuration for CHESS-SCAPE climate data.
     """
 
     class RoadUserClassConfig(ctk.BaseConfig):
@@ -823,6 +850,10 @@ class ParameterConfig(ctk.BaseConfig):
     stb: str | None = None
     ca: str | None = None
     user_classes: RoadUserClassConfig = pydantic.Field(default_factory=RoadUserClassConfig)
+    noham_road_id_threshold: int
+    score_min: float
+    score_max: float
+    chess_scape: ChessScapeConfig
 
     # Empty yaml values are loaded as strings, so need to convert to None
     @pydantic.field_validator("stb", "ca", mode="before")
@@ -832,6 +863,7 @@ class ParameterConfig(ctk.BaseConfig):
             return None
         return v
 
+    # TODO (DJ): This should be allowed if boundary file is provided.
     @pydantic.model_validator(mode="after")
     def _check(self) -> Self:
         if not (self.stb is None) ^ (self.ca is None):
@@ -916,9 +948,9 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
     def _hazard_lookup(cls) -> dict[str, RiskColumn]:
         """Build accepted hazard-name aliases mapped to RiskColumn enums."""
         hazards = [
-            *ExtremeWeatherLikelihoodCols,
-            *FloodingLikelihoodCols,
-            *GroundStabilityLikelihoodCols,
+            *ExtremeWeatherSubHazards,
+            *FloodingSubHazards,
+            *GroundStabilitySubHazards,
         ]
         lookup: dict[str, RiskColumn] = {}
         for hazard in hazards:
@@ -926,8 +958,7 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
             hazard_value = hazard.value.lower()
             lookup[hazard_name] = hazard
             lookup[hazard_value] = hazard
-            base_name = hazard.base_name
-            lookup[base_name] = hazard
+            lookup[hazard] = hazard
         return lookup
 
     def _resolve_vulnerability_mapping(
@@ -993,26 +1024,42 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
             mapping[structure], f"rail.{structure.name.lower()}"
         )
 
-
-class MainExtremeWeatherWeightsConfig(ctk.BaseConfig):
-    """Weights for extreme weather sub-hazards."""
+class ExtremeWeatherImportanceWeights(ctk.BaseConfig):
+    """Weights for the extreme weather sub-hazards."""
 
     extreme_heat: float = 0.25
-    extreme_cold: float = 0.25
+    cold_weather: float = 0.25
     drought: float = 0.25
     storm: float = 0.25
 
     def as_mapping(self) -> dict[RiskColumn, float]:
         """Return weights keyed by risk columns."""
         return {
-            ExtremeWeatherLikelihoodCols.EXTREME_HEAT: self.extreme_heat,
-            ExtremeWeatherLikelihoodCols.EXTREME_COLD: self.extreme_cold,
-            ExtremeWeatherLikelihoodCols.DROUGHT: self.drought,
-            ExtremeWeatherLikelihoodCols.STORM: self.storm,
+            ExtremeWeatherSubHazards.EXTREME_HEAT: self.extreme_heat,
+            ExtremeWeatherSubHazards.COLD_WEATHER: self.cold_weather,
+            ExtremeWeatherSubHazards.DROUGHT: self.drought,
+            ExtremeWeatherSubHazards.STORM: self.storm,
         }
 
 
-class FloodingWeightsConfig(ctk.BaseConfig):
+
+class ExtremeWeatherCompositeConfig(ctk.BaseConfig):
+    """Composite settings for extreme weather."""
+
+    method: str = "WLC"
+    importance_weights: ExtremeWeatherImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class FloodingImportanceWeights(ctk.BaseConfig):
     """Weights for flooding sub-hazards."""
 
     rivers_sea: float = 0.5
@@ -1021,12 +1068,28 @@ class FloodingWeightsConfig(ctk.BaseConfig):
     def as_mapping(self) -> dict[RiskColumn, float]:
         """Return weights keyed by risk columns."""
         return {
-            FloodingLikelihoodCols.RIVERS_SEA: self.rivers_sea,
-            FloodingLikelihoodCols.SURFACE_WATER: self.surface_water,
+            FloodingSubHazards.RIVERS_SEA: self.rivers_sea,
+            FloodingSubHazards.SURFACE_WATER: self.surface_water,
         }
 
 
-class GroundStabilityWeightsConfig(ctk.BaseConfig):
+class FloodingCompositeConfig(ctk.BaseConfig):
+    """Composite settings for flooding."""
+
+    method: str = "WLC"
+    importance_weights: FloodingImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class GroundStabilityImportanceWeights(ctk.BaseConfig):
     """Weights for ground stability sub-hazards."""
 
     collapsible_deposits: float = 0.17
@@ -1039,144 +1102,111 @@ class GroundStabilityWeightsConfig(ctk.BaseConfig):
     def as_mapping(self) -> dict[RiskColumn, float]:
         """Return weights keyed by risk columns."""
         return {
-            GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS: self.collapsible_deposits,
-            GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND: self.compressible_ground,
-            GroundStabilityLikelihoodCols.LANDSLIDES: self.landslides,
-            GroundStabilityLikelihoodCols.RUNNING_SAND: self.running_sand,
-            GroundStabilityLikelihoodCols.SHRINK_SWELL: self.shrink_swell,
-            GroundStabilityLikelihoodCols.SOLUBLE_ROCKS: self.soluble_rocks,
+            GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS: self.collapsible_deposits,
+            GroundStabilitySubHazards.COMPRESSIBLE_GROUND: self.compressible_ground,
+            GroundStabilitySubHazards.LANDSLIDES: self.landslides,
+            GroundStabilitySubHazards.RUNNING_SAND: self.running_sand,
+            GroundStabilitySubHazards.SHRINK_SWELL: self.shrink_swell,
+            GroundStabilitySubHazards.SOLUBLE_ROCKS: self.soluble_rocks,
         }
 
 
-class MainHazardWeightsConfig(ctk.BaseConfig):
+class GroundStabilityCompositeConfig(ctk.BaseConfig):
+    """Composite settings for ground stability."""
+
+    method: str = "WLC"
+    importance_weights: GroundStabilityImportanceWeights
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class CoastalErosionCompositeConfig(ctk.BaseConfig):
+    """Composite settings for coastal erosion."""
+
+    method: str = "WLC"
+    ordering_weights: list[float] | None = None
+
+    @pydantic.field_validator("method", mode="before")
+    @classmethod
+    def _normalise_method(cls, value: str) -> str:
+        method = str(value).strip().upper()
+        if method not in {"WLC", "OWA", "WOWA"}:
+            raise ValueError(f"Unsupported composite method '{value}'.")
+        return method
+
+
+class MainHazardCompositeConfig(ctk.BaseConfig):
     """Weights for main hazard indices."""
 
-    extreme_weather: MainExtremeWeatherWeightsConfig
-    flooding: FloodingWeightsConfig
-    ground_stability: GroundStabilityWeightsConfig
+    extreme_weather: ExtremeWeatherCompositeConfig
+    flooding: FloodingCompositeConfig
+    ground_stability: GroundStabilityCompositeConfig
+    coastal_erosion: CoastalErosionCompositeConfig
 
     def for_main_hazard(
-        self, main_hazard: MainHazardLikelihoodCols
+        self, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return sub-hazard weights for a main hazard."""
-        extreme_weather = cast("MainExtremeWeatherWeightsConfig", self.extreme_weather)  # pylint: disable=no-member
-        flooding = cast("FloodingWeightsConfig", self.flooding)  # pylint: disable=no-member
-        ground_stability = cast("GroundStabilityWeightsConfig", self.ground_stability)  # pylint: disable=no-member
-        mapping: dict[MainHazardLikelihoodCols, dict[RiskColumn, float]] = {
-            MainHazardLikelihoodCols.EXTREME_WEATHER: extreme_weather.as_mapping(),  # pylint: disable=no-member
-            MainHazardLikelihoodCols.FLOODING: flooding.as_mapping(),  # pylint: disable=no-member
-            MainHazardLikelihoodCols.GROUND_STABILITY: ground_stability.as_mapping(),  # pylint: disable=no-member
-            MainHazardLikelihoodCols.COASTAL_EROSION: {},
+        extreme_weather = cast("ExtremeWeatherCompositeConfig", self.extreme_weather)  # pylint: disable=no-member
+        flooding = cast("FloodingCompositeConfig", self.flooding)  # pylint: disable=no-member
+        ground_stability = cast("GroundStabilityCompositeConfig", self.ground_stability)  # pylint: disable=no-member
+        mapping: dict[MainHazards, dict[RiskColumn, float]] = {
+            MainHazards.EXTREME_WEATHER: extreme_weather.importance_weights.as_mapping(),  # pylint: disable=no-member
+            MainHazards.FLOODING: flooding.importance_weights.as_mapping(),  # pylint: disable=no-member
+            MainHazards.GROUND_STABILITY: ground_stability.importance_weights.as_mapping(),  # pylint: disable=no-member
+            MainHazards.COASTAL_EROSION: {},
         }
         return mapping[main_hazard]
 
-
-class ExtremeHeatWeightsConfig(ctk.BaseConfig):
-    """Weights for the extreme heat index."""
-
-    max_temp_summer: float = 0.5
-    hot_summer_days: float = 0.25
-    extreme_summer_days: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            ExtremeHeatCols.MAX_TEMP_SUMMER: self.max_temp_summer,
-            ExtremeHeatCols.HOT_SUMMER_DAYS: self.hot_summer_days,
-            ExtremeHeatCols.EXTREME_SUMMER_DAYS: self.extreme_summer_days,
+    def settings_for_main_hazard(
+            self,
+            main_hazard: MainHazards
+    ) -> tuple[str, list[float] | None]:
+        """Return composite method and optional ordering weights for a main hazard."""
+        mapping: dict[MainHazards, tuple[str, list[float] | None]] = {
+            MainHazards.EXTREME_WEATHER: (
+                self.extreme_weather.method,
+                self.extreme_weather.ordering_weights,
+            ),
+            MainHazards.FLOODING: (
+                self.flooding.method,
+                self.flooding.ordering_weights,
+            ),
+            MainHazards.GROUND_STABILITY: (
+                self.ground_stability.method,
+                self.ground_stability.ordering_weights,
+            ),
+            MainHazards.COASTAL_EROSION: (
+                self.coastal_erosion.method,
+                self.coastal_erosion.ordering_weights,
+            ),
         }
+        return mapping[main_hazard]
 
-
-class ExtremeColdWeightsConfig(ctk.BaseConfig):
-    """Weights for the extreme cold index."""
-
-    min_temp_winter: float = 0.5
-    frost_days: float = 0.25
-    icing_days: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            ExtremeColdCols.MIN_TEMP_WINTER: self.min_temp_winter,
-            ExtremeColdCols.FROST_DAYS: self.frost_days,
-            ExtremeColdCols.ICING_DAYS: self.icing_days,
-        }
-
-
-class DroughtWeightsConfig(ctk.BaseConfig):
-    """Weights for the drought index."""
-
-    drought_severity_index: float = 0.75
-    precip_summer: float = 0.25
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            DroughtCols.DROUGHT_SEVERITY_INDEX: self.drought_severity_index,
-            DroughtCols.PRECIP_SUMMER: self.precip_summer,
-        }
-
-
-class StormWeightsConfig(ctk.BaseConfig):
-    """Weights for the storm index."""
-
-    wind_speed: float = 0.3
-    exceedance_days: float = 0.2
-    precip_winter: float = 0.15
-    rain_days: float = 0.15
-    wind_driven_rain_index: float = 0.2
-
-    def as_mapping(self) -> dict[RiskColumn, float]:
-        """Return weights keyed by risk columns."""
-        return {
-            StormCols.WIND_SPEED: self.wind_speed,
-            StormCols.EXCEEDANCE_DAYS: self.exceedance_days,
-            StormCols.PRECIP_WINTER: self.precip_winter,
-            StormCols.RAIN_DAYS: self.rain_days,
-            StormCols.WIND_DRIVEN_RAIN_INDEX: self.wind_driven_rain_index,
-        }
-
-
-class ExtremeWeatherSubHazardWeightsConfig(ctk.BaseConfig):
-    """Weights for extreme weather sub-hazard indices."""
-
-    extreme_heat: ExtremeHeatWeightsConfig
-    extreme_cold: ExtremeColdWeightsConfig
-    drought: DroughtWeightsConfig
-    storm: StormWeightsConfig
-
-    def for_sub_hazard(
-        self, sub_hazard: ExtremeWeatherLikelihoodCols
-    ) -> dict[RiskColumn, float]:
-        """Return variable weights for an extreme weather sub-hazard."""
-        extreme_heat = cast("ExtremeHeatWeightsConfig", self.extreme_heat)  # pylint: disable=no-member
-        extreme_cold = cast("ExtremeColdWeightsConfig", self.extreme_cold)  # pylint: disable=no-member
-        drought = cast("DroughtWeightsConfig", self.drought)  # pylint: disable=no-member
-        storm = cast("StormWeightsConfig", self.storm)  # pylint: disable=no-member
-        mapping: dict[ExtremeWeatherLikelihoodCols, dict[RiskColumn, float]] = {
-            ExtremeWeatherLikelihoodCols.EXTREME_HEAT: extreme_heat.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherLikelihoodCols.EXTREME_COLD: extreme_cold.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherLikelihoodCols.DROUGHT: drought.as_mapping(),  # pylint: disable=no-member
-            ExtremeWeatherLikelihoodCols.STORM: storm.as_mapping(),  # pylint: disable=no-member
-        }
-        return mapping[sub_hazard]
 
 
 class RailExtremeWeatherWeightsConfig(ctk.BaseConfig):
     """Rail-specific override for extreme weather sub-hazard weights."""
 
     extreme_heat: float = 0.2
-    extreme_cold: float = 0.21
+    cold_weather: float = 0.21
     drought: float = 0.14
     storm: float = 0.45
 
     def as_mapping(self) -> dict[RiskColumn, float]:
         """Return rail-specific extreme weather weights keyed by risk columns."""
         return {
-            ExtremeWeatherLikelihoodCols.EXTREME_HEAT: self.extreme_heat,
-            ExtremeWeatherLikelihoodCols.EXTREME_COLD: self.extreme_cold,
-            ExtremeWeatherLikelihoodCols.DROUGHT: self.drought,
-            ExtremeWeatherLikelihoodCols.STORM: self.storm,
+            ExtremeWeatherSubHazards.EXTREME_HEAT: self.extreme_heat,
+            ExtremeWeatherSubHazards.COLD_WEATHER: self.cold_weather,
+            ExtremeWeatherSubHazards.DROUGHT: self.drought,
+            ExtremeWeatherSubHazards.STORM: self.storm,
         }
 
 
@@ -1189,29 +1219,47 @@ class AssetHazardWeightOverridesConfig(ctk.BaseConfig):
 class WeightConfig(ctk.BaseConfig):
     """Configuration for model hazard and index weights."""
 
-    main_hazard: MainHazardWeightsConfig
-    extreme_weather_sub_hazard: ExtremeWeatherSubHazardWeightsConfig
+    main_hazard_composite: MainHazardCompositeConfig
     asset_hazard_overrides: AssetHazardWeightOverridesConfig
 
     def main_hazard_weights(
-        self, main_hazard: MainHazardLikelihoodCols
+        self, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return sub-hazard weights for a main hazard."""
-        configured_main_hazard = cast("MainHazardWeightsConfig", self.main_hazard)  # pylint: disable=no-member
+        configured_main_hazard = cast("MainHazardCompositeConfig", self.main_hazard_composite)  # pylint: disable=no-member
         return configured_main_hazard.for_main_hazard(main_hazard)  # pylint: disable=no-member
 
-    def extreme_weather_sub_hazard_weights(
-        self, sub_hazard: ExtremeWeatherLikelihoodCols
-    ) -> dict[RiskColumn, float]:
-        """Return variable weights for an extreme weather sub-hazard index."""
-        configured_sub_hazards = cast(
-            "ExtremeWeatherSubHazardWeightsConfig",
-            self.extreme_weather_sub_hazard,  # pylint: disable=no-member
+    def main_hazard_composite_settings(
+        self, main_hazard: MainHazards
+    ) -> tuple[str, tuple[float, ...] | None]:
+        """Return composite method and optional ordering weights for a main hazard."""
+        configured_main_hazard = cast(
+            "MainHazardCompositeConfig",
+            self.main_hazard_composite,  # pylint: disable=no-member
         )
-        return configured_sub_hazards.for_sub_hazard(sub_hazard)  # pylint: disable=no-member
+        method, ordering_weights = configured_main_hazard.settings_for_main_hazard(main_hazard)
+        expected_weights = len(self.main_hazard_weights(main_hazard))
+
+        if expected_weights == 0:
+            return method, None
+
+        if method in {"OWA", "WOWA"}:
+            if ordering_weights is None:
+                raise ValueError(
+                    f"ordering_weights must be configured for {main_hazard} when method is "
+                    f"{method}."
+                )
+            if len(ordering_weights) != expected_weights:
+                raise ValueError(
+                    f"{main_hazard} method {method} expects {expected_weights} "
+                    f"ordering_weights values, got {len(ordering_weights)}."
+                )
+
+        return method, tuple(ordering_weights) if ordering_weights is not None else None
+
 
     def asset_hazard_weights(
-        self, asset_type: AssetTypes, main_hazard: MainHazardLikelihoodCols
+        self, asset_type: AssetTypes, main_hazard: MainHazards
     ) -> dict[RiskColumn, float]:
         """Return asset-specific hazard weights, falling back to default main hazard."""
         configured_overrides = cast(
@@ -1220,31 +1268,11 @@ class WeightConfig(ctk.BaseConfig):
         )
         if (
             asset_type == AssetTypes.RAIL
-            and main_hazard == MainHazardLikelihoodCols.EXTREME_WEATHER
+            and main_hazard == MainHazards.EXTREME_WEATHER
         ):
             return configured_overrides.rail_extreme_weather.as_mapping()  # pylint: disable=no-member
         return self.main_hazard_weights(main_hazard)
 
-
-class ConstantConfig(ctk.BaseConfig):
-    """Configuration for model constants.
-
-    Attributes
-    ----------
-    noham_road_id_threshold : int
-        Threshold for NoHAM road IDs.
-    score_min : float
-        Minimum score for risk calculations.
-    score_max : float
-        Maximum score for risk calculations.
-    rapid_transport_stakeholders : list[str]
-        List of rapid transport stakeholders defined in the MasterMap Site data.
-    """
-
-    noham_road_id_threshold: int
-    score_min: int
-    score_max: int
-    rapid_transport_stakeholders: list[str]
 
 
 # -------------------------
@@ -1275,8 +1303,6 @@ class Config(ctk.BaseConfig):
         Vulnerability modifier definitions for road and rail structures.
     weights: WeightConfig
         Configuration for hazard and index weights.
-    constants: ConstantConfig
-        Configuration for model constants.
     """
 
     switches: SwitchConfig
@@ -1289,7 +1315,6 @@ class Config(ctk.BaseConfig):
     asset_hazard_weighting: AssetHazardWeightingConfig | None = None
     structure_vulnerability: StructureVulnerabilityConfig
     weights: WeightConfig
-    constants: ConstantConfig
 
     @pydantic.model_validator(mode="after")
     def _set_boundary(self) -> Self:

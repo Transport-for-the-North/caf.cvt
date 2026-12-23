@@ -50,7 +50,7 @@ def _read_freight_demand(path: pathlib.Path, boundary: gpd.GeoDataFrame) -> gpd.
     freight_network_demand = freight_network_demand.rename(
         columns={
             "2022_23_total": f"demand_{definitions.Scenarios.CURRENT}",
-            "2050_51 sc2_total": f"demand_{definitions.Scenarios.FUTURE}",
+            "2050_51 sc2_total": f"demand_{definitions.Scenarios.FUTURE_2DEG}",
         }
     )
     len_before_filter = len(freight_network_demand)
@@ -87,9 +87,15 @@ def _map_freight_networks(
     )
 
     os_freight_network_demand[
-        [f"demand_{definitions.Scenarios.CURRENT}", f"demand_{definitions.Scenarios.FUTURE}"]
+        [
+            f"demand_{definitions.Scenarios.CURRENT}",
+            f"demand_{definitions.Scenarios.FUTURE_2DEG}"
+        ]
     ] = os_freight_network_demand[
-        [f"demand_{definitions.Scenarios.CURRENT}", f"demand_{definitions.Scenarios.FUTURE}"]
+        [
+            f"demand_{definitions.Scenarios.CURRENT}",
+            f"demand_{definitions.Scenarios.FUTURE_2DEG}"
+        ]
     ].fillna(0)
     return os_freight_network_demand.drop(columns=["index_right"])
 
@@ -111,7 +117,7 @@ def clean_noham_flows(
             if year_label == "baseline":
                 scenario = definitions.Scenarios.CURRENT
             elif year_label == "future":
-                scenario = definitions.Scenarios.FUTURE
+                scenario = definitions.Scenarios.FUTURE_2DEG
             else:
                 raise ValueError(
                     f"Unexpected year label: {year_label}, expects 'baseline' or 'future'."
@@ -136,10 +142,10 @@ def clean_noham_flows(
             scenario_flows[scenario] = flows
 
     current_ids = set(scenario_flows[definitions.Scenarios.CURRENT][definitions.ID_COL])
-    future_ids = set(scenario_flows[definitions.Scenarios.FUTURE][definitions.ID_COL])
+    future_ids = set(scenario_flows[definitions.Scenarios.FUTURE_2DEG][definitions.ID_COL])
 
     noham_flows = scenario_flows[definitions.Scenarios.CURRENT].merge(
-        scenario_flows[definitions.Scenarios.FUTURE], on=definitions.ID_COL, how="inner"
+        scenario_flows[definitions.Scenarios.FUTURE_2DEG], on=definitions.ID_COL, how="inner"
     )
 
     LOG.debug(
@@ -443,7 +449,7 @@ def clean_model_road_flows(
     ]
 
     future_flows.columns = [
-        f"{cleaning_funcs.normalise_user_class_label(uc)}_demand_{definitions.Scenarios.FUTURE}"
+        f"{cleaning_funcs.normalise_user_class_label(uc)}_demand_{definitions.Scenarios.FUTURE_2DEG}"
         for uc in future_flows.columns
     ]
 
@@ -451,7 +457,7 @@ def clean_model_road_flows(
         f"{uc}_demand_{definitions.Scenarios.CURRENT}" for uc in model_road_user_classes
     ]
     future_required = [
-        f"{uc}_demand_{definitions.Scenarios.FUTURE}" for uc in model_road_user_classes
+        f"{uc}_demand_{definitions.Scenarios.FUTURE_2DEG}" for uc in model_road_user_classes
     ]
 
     missing_current = [col for col in current_required if col not in current_flows.columns]
@@ -477,12 +483,12 @@ def clean_model_road_flows(
         ].sum(axis=1)
     )
 
-    model_road_uc_link_flows[f"demand_{definitions.Scenarios.FUTURE}"] = (
+    model_road_uc_link_flows[f"demand_{definitions.Scenarios.FUTURE_2DEG}"] = (
         model_road_uc_link_flows[
             [
                 c
                 for c in model_road_uc_link_flows.columns
-                if c.endswith(f"_{definitions.Scenarios.FUTURE}")
+                if c.endswith(f"_{definitions.Scenarios.FUTURE_2DEG}")
             ]
         ].sum(axis=1)
     )
