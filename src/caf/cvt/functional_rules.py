@@ -2217,17 +2217,40 @@ def _wildfire_index(
 
     fuel_susceptibility = _calculate_fuel_susceptibility(
         config=config,
-        reference_grid=tasmax_da,
-    )
-
-    ignition_potential = _calculate_ignition_potential(
-        config=config,
-        boundary=boundary,
         reference_grid=fwi_index[[
             definitions.ClimateDimensions.X,
             definitions.ClimateDimensions.Y,
             definitions.GEOMETRY_COL
         ]],
+    )
+
+    fuel_susceptibility.to_file(
+        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs/fuel_susceptibility.gpkg",
+        driver="GPKG"
+    )
+
+    ignition_potential = _calculate_ignition_potential(
+        config=config,
+        reference_grid=fwi_index[[
+            definitions.ClimateDimensions.X,
+            definitions.ClimateDimensions.Y,
+            definitions.GEOMETRY_COL
+        ]],
+    )
+
+    ignition_potential.to_file(
+        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs/ignition_potential.gpkg",
+        driver="GPKG"
+    )
+
+    wildfire_index = functools.reduce(
+        lambda left, right: left.merge(
+            right,
+            on=_INDEX_KEY_COLUMNS,
+            how="inner",
+            validate="one_to_one"
+        ),
+        [fwi_index, fuel_susceptibility, ignition_potential]
     )
 
     # TODO (DJ): Assign likelihood 1 to areas with no fuel susceptibility, i.e. urban etc
@@ -2302,12 +2325,14 @@ def _calculate_fwi(
 
 def _calculate_fuel_susceptibility(
     config: model_config.Config,
-    reference_grid: xr.DataArray,
-) -> xr.DataArray:
+    reference_grid: gpd.GeoDataFrame,
+) -> gpd.GeoDataFrame:
     """Calculate 1-5 fuel susceptibility from 1km dominant aggregate land cover."""
     LOG.info("Calculating fuel susceptibility...")
+    fuel_susceptibility = reference_grid.copy()
+
     with rasterio.open(
-        config.hazards.extreme_weather.wildfire.land_cover.path(config.paths.raw_input)
+        config.environmental.land_cover.path(config.paths.raw_input)
     ) as src:
         if src.crs is None:
             raise ValueError("Land cover raster has no CRS")
@@ -2316,59 +2341,54 @@ def _calculate_fuel_susceptibility(
                 f"Land cover raster CRS must be {definitions.BNG_CRS}, got {src.crs}"
             )
 
-        land_cover_data = src.read(1, masked=True).astype(float)
-        land_cover_arr = land_cover_data.filled(np.nan)
-
-        # c and f are origin coordinates, a and e are pixel width and height
-        x_coords = src.transform.c + src.transform.a * (np.arange(src.width) + 0.5)
-        y_coords = src.transform.f + src.transform.e * (np.arange(src.height) + 0.5)
-
-    land_cover = xr.DataArray(
-        land_cover_arr,
-        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X),
-        coords={
-            definitions.ClimateDimensions.Y: y_coords,
-            definitions.ClimateDimensions.X: x_coords,
-        },
-    )
-
-    fuel_susceptibility = xr.full_like(land_cover, fill_value=np.nan, dtype=float)
-    for class_value, flammability_score in (
-        definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.get_fuel_susceptibility_map().items()
-    ):
-        fuel_susceptibility = xr.where(
-            land_cover == class_value,
-            flammability_score,
-            fuel_susceptibility,
+        xy = list(
+            zip(
+                fuel_susceptibility[definitions.ClimateDimensions.X],
+                fuel_susceptibility[definitions.ClimateDimensions.Y],
+                strict=False,
+            )
         )
+        sampled = np.array([val[0] for val in src.sample(xy)], dtype=float)
 
-    # Map 1km land cover raster grid onto exact 1km reference grid from CHESS-SCAPE
-    len_before_filter = fuel_susceptibility.size
-    fuel_susceptibility = fuel_susceptibility.interp(
-        x=reference_grid[definitions.ClimateDimensions.X],
-        y=reference_grid[definitions.ClimateDimensions.Y],
-        method="nearest",
+        nodata = src.nodata
+        if nodata is not None:
+            sampled[sampled == nodata] = np.nan
+
+    fuel_susceptibility[definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.likelihood] = (
+        pd.Series(sampled, index=fuel_susceptibility.index)
+        .map(
+            definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.get_fuel_susceptibility_map()
+        )
     )
-    fuel_susceptibility = fuel_susceptibility.where(reference_grid.notnull())  # noqa: PD004
-    LOG.debug(
-        "Fuel susceptibility grid filtered from %s to %s cells based on reference grid.",
-        f"{len_before_filter:,}",
-        f"{fuel_susceptibility.size:,}",
-    )
-    fuel_susceptibility.name = definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY
 
     return fuel_susceptibility
 
 
 def _calculate_ignition_potential(
     config: model_config.Config,
-    boundary: gpd.GeoDataFrame,
     reference_grid: gpd.GeoDataFrame,
-) -> xr.DataArray:
+) -> gpd.GeoDataFrame:
     """Calculate the ignition potential based on proximity to IMD and footpaths."""
     LOG.info("Calculating ignition potential...")
     # TODO (DJ): Use distance relationships rather than coincidence, more robust and like
     # Moors for the Future report
+    ignition_grid = _get_variable_coincidence(
+        data_or_path=(
+            config.paths.imd_model_interim_output
+            if pathlib.Path.exists(config.paths.imd_model_interim_output)
+            else _imd_bottom_30(
+                raw_input_path=config.paths.raw_input,
+                imd_config=config.socioeconomic.imd,
+                lsoa_path=config.paths.raw_input / config.geographic.lsoa,
+                boundary=config.boundary(),
+                output_path=config.paths.imd_model_interim_output
+            )
+        ),
+        reference_grid=reference_grid,
+        agg_type="area_m2",
+        variable_name=definitions.IgnitionPotentialSubHazards.IMD
+    )
+
     ignition_grid = _get_variable_coincidence(
         data_or_path=(
             config.paths.minor_roads_model_interim_output
@@ -2379,9 +2399,9 @@ def _calculate_ignition_potential(
                 config.paths.minor_roads_model_interim_output
             )
         ),
-        reference_grid=reference_grid,
+        reference_grid=ignition_grid,
         agg_type="length_m",
-        variable_name="minor_roads",
+        variable_name=definitions.IgnitionPotentialSubHazards.MINOR_ROADS,
     )
 
     ignition_grid = _get_variable_coincidence(
@@ -2396,95 +2416,46 @@ def _calculate_ignition_potential(
         ),
         reference_grid=ignition_grid,
         agg_type="length_m",
-        variable_name="rural_moorland_paths",
+        variable_name=definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS,
     )
 
-    with zipfile.ZipFile(
-        config.paths.raw_input / config.hazards.extreme_weather.wildfire.imd.zip_path
-    ) as zf, zf.open(config.hazards.extreme_weather.wildfire.imd.file_path.as_posix()) as f:
-        imd = pd.read_csv(
-            f,
-            usecols=[definitions.IMD.LSOA_CODE, definitions.IMD.DECILE]
-        )
-    # Most deprived areas most likely to have high pop density, minimal accessible greenspace
-    # and less mobility, hence highest ignition risk
-    imd_bottom_30 = imd[imd[definitions.IMD.DECILE] <= definitions.IMD.ignition_upper_bound()]
-    lsoa = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.wildfire.lsoa,
-        columns=[definitions.LSOA.CODE, definitions.GEOMETRY_COL],
-        mask=boundary
-    )
-    imd_bottom_30 = imd_bottom_30.merge(
-        lsoa,
-        left_on=definitions.IMD.LSOA_CODE,
-        right_on=definitions.LSOA.CODE,
-        how="inner",
-    )
-    imd_bottom_30 = gpd.GeoDataFrame(
-        imd_bottom_30,
-        geometry=definitions.GEOMETRY_COL,
-        crs=lsoa.crs,
+    ignition_grid[
+        definitions.IgnitionPotentialSubHazards.IMD.likelihood
+    ] = _classify_ignition_likelihood(
+        ignition_grid[f"{definitions.IgnitionPotentialSubHazards.IMD}_area_m2"],
+        definitions.IgnitionPotentialSubHazards.IMD.get_thresholds()
     )
 
-    imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
+    ignition_grid[
+        definitions.IgnitionPotentialSubHazards.MINOR_ROADS
+    ] = _classify_ignition_likelihood(
+        ignition_grid[f"{definitions.IgnitionPotentialSubHazards.MINOR_ROADS}_length_m"],
+        definitions.IgnitionPotentialSubHazards.MINOR_ROADS.get_thresholds()
+    )
+    ignition_grid[
+        definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS
+    ] = _classify_ignition_likelihood(
+        ignition_grid[f"{definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS}_length_m"],
+        definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS.get_thresholds()
+    )
 
-    imd_intersection = gpd.overlay(
-        reference_grid,
-        imd_bottom_30[[definitions.GEOMETRY_COL]],
-        how="intersection",
-        keep_geom_type=False,
+    ignition_grid[definitions.WildfireSubHazards.IGNITION_POTENTIAL.likelihood] = (
+        ignition_grid[definitions.IgnitionPotentialSubHazards.IMD.likelihood]
+        * definitions.IgnitionPotentialSubHazards.IMD.get_weight()
+        + ignition_grid[definitions.IgnitionPotentialSubHazards.MINOR_ROADS.likelihood]
+        * definitions.IgnitionPotentialSubHazards.MINOR_ROADS.get_weight()
+        + ignition_grid[definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS.likelihood]
+        * definitions.IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS.get_weight()
     )
-    imd_area_by_cell = (
-        imd_intersection
-        .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
-        .geometry.area.sum()
-        .rename("imd_area_m2")
-    )
-    ignition_grid = ignition_grid.merge(
-        imd_area_by_cell,
-        on=[definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y],
-        how="left",
-    )
-    ignition_grid["imd_area_m2"] = ignition_grid["imd_area_m2"].fillna(0.0)
 
-    ignition_grid["imd_score"] = _score_positive_metric(ignition_grid["imd_share"])
-    ignition_grid["minor_roads_score"] = _score_positive_metric(
-        ignition_grid["minor_roads_density_km_km2"]
-    )
-    ignition_grid["paths_score"] = _score_positive_metric(ignition_grid["path_density_km_km2"])
-
-    imd_weight = 0.30
-    minor_roads_weight = 0.35
-    paths_weight = 0.35
-    ignition_grid["ignition_weighted_score"] = (
-        ignition_grid["imd_score"] * imd_weight
-        + ignition_grid["minor_roads_score"] * minor_roads_weight
-        + ignition_grid["paths_score"] * paths_weight
-    )
-    ignition_grid["ignition_potential"] = pd.cut(
-        ignition_grid["ignition_weighted_score"],
+    ignition_grid[definitions.WildfireSubHazards.IGNITION_POTENTIAL.likelihood] = pd.cut(
+        ignition_grid[definitions.WildfireSubHazards.IGNITION_POTENTIAL.likelihood],
         bins=_SCORE_BINS,
         labels=_SCORE_LABELS,
         include_lowest=True,
     ).astype(int)
 
-    ignition_potential = (
-        ignition_grid.set_index([definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X])[
-            "ignition_potential"
-        ].to_xarray().astype(float)
-    )
-    ignition_potential = ignition_potential.transpose(
-        definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X
-    )
-    ignition_potential = ignition_potential.reindex(
-        {
-            definitions.ClimateDimensions.Y: reference_grid[definitions.ClimateDimensions.Y],
-            definitions.ClimateDimensions.X: reference_grid[definitions.ClimateDimensions.X],
-        }
-    )
-    ignition_potential.name = "ignition_potential"
-
-    return ignition_potential
+    return ignition_grid
 
 
 def _get_variable_coincidence(
@@ -2533,26 +2504,58 @@ def _get_variable_coincidence(
 
 
 def _imd_bottom_30(
-    imd_path: pathlib.Path,
+    raw_input_path: pathlib.Path,
+    imd_zip: definitions.ZipFileEntry,
     lsoa_path: pathlib.Path,
+    boundary: gpd.GeoDataFrame,
+    output_path: pathlib.Path
 ) -> gpd.GeoDataFrame:
-    """
+    """Read IMD and LSOA data and return the bottom 30% IMD areas as a GeoDataFrame."""
+    with zipfile.ZipFile(
+        raw_input_path / imd_zip.zip_path
+    ) as zf, zf.open(imd_zip.file_path.as_posix()) as f:
+        imd = pd.read_csv(
+            f,
+            usecols=[definitions.IMD.LSOA_CODE, definitions.IMD.DECILE]
+        )
 
 
+    # Most deprived areas most likely to have high pop density, minimal accessible greenspace
+    # and less mobility, hence highest ignition risk
+    imd_bottom_30 = imd[imd[definitions.IMD.DECILE] <= definitions.IMD.ignition_upper_bound()]
+    lsoa = gpd.read_file(
+        lsoa_path,
+        columns=[definitions.LSOA.CODE, definitions.GEOMETRY_COL],
+        mask=boundary
+    )
+    imd_bottom_30 = imd_bottom_30.merge(
+        lsoa,
+        left_on=definitions.IMD.LSOA_CODE,
+        right_on=definitions.LSOA.CODE,
+        how="inner",
+    )
+    imd_bottom_30 = gpd.GeoDataFrame(
+        imd_bottom_30,
+        geometry=definitions.GEOMETRY_COL,
+        crs=lsoa.crs,
+    )
 
-def _score_positive_metric(metric: pd.Series) -> pd.Series:
-    scores = pd.Series(1, index=metric.index, dtype=int)
-    positive = metric > 0
-    if positive.any():
-        positive_pct = metric[positive].rank(method="average", pct=True)
-        scores.loc[positive_pct[positive_pct <= 0.25].index] = 2
-        scores.loc[
-            positive_pct[(positive_pct > 0.25) & (positive_pct <= 0.50)].index
-        ] = 3
-        scores.loc[
-            positive_pct[(positive_pct > 0.50) & (positive_pct <= 0.75)].index
-        ] = 4
-        scores.loc[positive_pct[positive_pct > 0.75].index] = 5
+    imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
+    imd_bottom_30.to_file(output_path)
+    return imd_bottom_30
+
+
+def _classify_ignition_likelihood(
+    metric: pd.Series,
+    thresholds: dict[int, float],
+) -> pd.Series:
+    scores = pd.Series(1, index=metric.index, dtype="int8")
+    lower = 0.0
+    for cls, upper in sorted(thresholds.items(), key=lambda x: x[0]):
+        mask = (metric > lower) & (metric <= upper)
+        scores.loc[mask] = int(cls)
+        lower = float(upper)
+
     return scores
 
 ### FLOODING

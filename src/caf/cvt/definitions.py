@@ -540,6 +540,7 @@ class WildfireSubHazards(RiskColumn):
     EXCEPTIONAL_DANGER = "exceptional_danger"
     FIRE_WEATHER_INDEX = "fire_weather_index"
     FUEL_SUSCEPTIBILITY = "fuel_susceptibility"
+    IGNITION_POTENTIAL = "ignition_potential"
 
     def get_cmap(self) -> ColourMaps:
         """Return the appropriate colormap for a wildfire subhazard."""
@@ -563,16 +564,63 @@ class WildfireSubHazards(RiskColumn):
         """Return the fuel susceptibility mapping for a wildfire subhazard."""
         return {
             1: 4,  # Broadleaf woodland
-            2: 5,  # Coniferous woodland
-            3: 3,  # Arable and horticulture
-            4: 2,  # Improved grassland
+            2: 4,  # Coniferous woodland
+            3: 1,  # Arable and horticulture
+            4: 1,  # Improved grassland
             5: 3,  # Semi-natural grassland
-            6: 5,  # Mountain, heath, bog
+            6: 5,  # Mountain, heath, bog TODO (DJ): Might need more classifications here
             7: 1,  # Saltwater
             8: 1,  # Freshwater
             9: 1,  # Coastal
             10: 1,  # Built-up areas and gardens
         }
+
+
+class IgnitionPotentialSubHazards(RiskColumn):
+    """Definitions for ignition potential subhazards."""
+
+    IMD = "imd"
+    MINOR_ROADS = "minor_roads"
+    RURAL_MOORLAND_PATHS = "rural_moorland_paths"
+
+    def get_cmap(self) -> ColourMaps:
+        """Return the appropriate colormap for an ignition potential subhazard."""
+        return ColourMaps.REDS
+
+    def get_thresholds(self) -> dict[int, float]:
+        """Return the thresholds for an ignition potential subhazard."""
+        return {
+            IgnitionPotentialSubHazards.IMD: {
+                1: 0.3,
+                2: 0.5,
+                3: 0.7,
+                4: 0.9,
+                5: 1.0
+            },
+            IgnitionPotentialSubHazards.MINOR_ROADS: {
+                1: 0.3,
+                2: 0.5,
+                3: 0.7,
+                4: 0.9,
+                5: 1.0
+            },
+            IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS: {
+                1: 0.3,
+                2: 0.5,
+                3: 0.7,
+                4: 0.9,
+                5: 1.0
+            },
+        }[self]
+
+
+    def get_weight(self) -> float:
+        """Return the weight for an ignition potential subhazard."""
+        return {
+            IgnitionPotentialSubHazards.IMD: 0.30,
+            IgnitionPotentialSubHazards.MINOR_ROADS: 0.35,
+            IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS: 0.35,
+        }[self]
 
 
 class ConsequenceCols(RiskColumn):

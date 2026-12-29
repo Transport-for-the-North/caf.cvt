@@ -159,6 +159,11 @@ class PathConfig(ctk.BaseConfig):
             "mm_paths.gpkg",
             False,
         ),
+        "imd_model_interim_output": (
+            "model_interim_output",
+            "imd_bottom_30.gpkg",
+            False,
+        ),
         "flooding_risk_vector_overlay_model_interim_output": (
             "model_interim_output",
             "flooding_risk_vector_overlay.gpkg",
@@ -373,8 +378,8 @@ class PathConfig(ctk.BaseConfig):
         return self.extreme_weather_model_input / f"{variable}_{scenario}.nc"
 
 
-class OtherInput(ctk.BaseConfig):
-    """Configuration for other raw input data.
+class Geographic(ctk.BaseConfig):
+    """Configuration for geographic raw input data.
 
     Attributes
     ----------
@@ -384,11 +389,14 @@ class OtherInput(ctk.BaseConfig):
         Path to the boundary file of all CAs.
     boundary_path : pathlib.Path | None = None
         Path to the specific boundary file of the region which the model is running for.
+    lsoa : pathlib.Path
+        Path to the LSOA boundary file.
     """
 
     stb_path: pathlib.Path
     ca_path: pathlib.Path
     boundary_path: pydantic.FilePath | None = None
+    lsoa: pathlib.Path
 
     # Empty yaml values are loaded as strings, so need to convert to None
     @pydantic.field_validator("boundary_path", mode="before")
@@ -494,46 +502,11 @@ class Flooding(ctk.BaseConfig):
         return v
 
 
-class Wildfire(ctk.BaseConfig):
-    """Configuration for wildfire data.
-
-    Attributes
-    ----------
-    land_cover : pathlib.Path
-        Configuration for the land cover data used for wildfire calculations.
-    imd : definitions.ZipFileEntry
-        Configuration for the IMD data used for ignition potential calculations.
-    lsoa : pathlib.Path
-        Configuration for the LSOA geometries used for ignition potential calculations.
-    mastermap_paths: definitions.ZipFileEntry
-        Configuration for the mastermap paths used for wildfire calculations.
-    """
-
-    land_cover: definitions.ZipFileEntry
-    imd: definitions.ZipFileEntry
-    lsoa: pathlib.Path
-    mastermap_paths: definitions.ZipFileEntry
-
-
-class ExtremeWeather(ctk.BaseConfig):
-    """Configuration for extreme weather data.
-
-    Attributes
-    ----------
-    wildfire : dict[str, pathlib.Path]
-        Configuration for wildfire data, including land cover.
-    """
-
-    wildfire: Wildfire
-
-
 class HazardsConfig(ctk.BaseConfig):
     """Configuration for hazard data.
 
     Attributes
     ----------
-    extreme_weather : ExtremeWeather
-        Configuration for extreme weather data.
     coastal_erosion : ZipFileEntry
         Configuration for coastal erosion zip file entry.
     flooding : Flooding
@@ -542,7 +515,6 @@ class HazardsConfig(ctk.BaseConfig):
         Configuration for ground stability data.
     """
 
-    extreme_weather: ExtremeWeather
     coastal_erosion: definitions.ZipFileEntry
     flooding: Flooding
     ground_stability: GroundStability
@@ -588,6 +560,30 @@ class DemandConfig(ctk.BaseConfig):
     noham_years: dict[str, int]
     model_road_flows: ModelRoadFlowsEntry
     nexus: dict[str, pathlib.Path]
+
+
+class Socioeconomic(ctk.BaseConfig):
+    """Configuration for socioeconomic data.
+
+    Attributes
+    ----------
+    imd : definitions.ZipFileEntry
+        Configuration for the Indices of Multiple Deprivation zip file entry.
+    """
+
+    imd: definitions.ZipFileEntry
+
+
+class Environmental(ctk.BaseConfig):
+    """Configuration for environmental data.
+
+    Attributes
+    ----------
+    land_cover : definitions.ZipFileEntry
+        Configuration for the land cover zip file entry.
+    """
+
+    land_cover: definitions.ZipFileEntry
 
 
 class IncidentWeightConfig(ctk.BaseConfig):
@@ -1301,12 +1297,18 @@ class Config(ctk.BaseConfig):
         Configuration for model parameters.
     paths : PathConfig
         Configuration for base paths.
+    geographic : Geographic
+        Configuration for geographic data.
     infrastructure : InfrastructureConfig
         Configuration for infrastructure data.
     hazards : HazardsConfig
         Configuration for hazards data.
     demand : DemandConfig
         Configuration for demand data.
+    socioeconomic : Socioeconomic
+        Configuration for socioeconomic data.
+    environmental: Environmental
+        Configuration for environmental data.
     asset_hazard_weighting : AssetHazardWeightingConfig | None
         Configuration for asset hazard weighting workflow.
     structure_vulnerability: StructureVulnerabilityConfig
@@ -1318,10 +1320,12 @@ class Config(ctk.BaseConfig):
     switches: SwitchConfig
     parameters: ParameterConfig
     paths: PathConfig
-    other_input: OtherInput
+    geographic: Geographic
     infrastructure: infrastructure_.InfrastructureConfig
     hazards: HazardsConfig
     demand: DemandConfig
+    socioeconomic: Socioeconomic
+    environmental: Environmental
     asset_hazard_weighting: AssetHazardWeightingConfig | None = None
     structure_vulnerability: StructureVulnerabilityConfig
     weights: WeightConfig
@@ -1371,13 +1375,13 @@ class Config(ctk.BaseConfig):
         gpd.GeoDataFrame
             The boundary GeoDataFrame to use for clipping and filtering datasets.
         """
-        if self.other_input.boundary_path is not None and self.other_input.boundary_path != "":
-            LOG.info("Using specific boundary file: %s", self.other_input.boundary_path)
-            return gpd.read_file(self.paths.raw_input / self.other_input.boundary_path)
+        if self.geographic.boundary_path is not None and self.geographic.boundary_path != "":
+            LOG.info("Using specific boundary file: %s", self.geographic.boundary_path)
+            return gpd.read_file(self.paths.raw_input / self.geographic.boundary_path)
 
         if self.parameters.stb is not None:
             LOG.info("Using boundary for STB: %s", self.parameters.stb)
-            stb_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.stb_path)
+            stb_boundaries = gpd.read_file(self.paths.raw_input / self.geographic.stb_path)
             stb_boundary = stb_boundaries[stb_boundaries["stb_name"] == self.parameters.stb]
             stb_boundary = stb_boundary[["stb_name", definitions.GEOMETRY_COL]]
             if stb_boundary.empty:
@@ -1386,7 +1390,7 @@ class Config(ctk.BaseConfig):
 
         if self.parameters.ca is not None:
             LOG.info("Using boundary for CA: %s", self.parameters.ca)
-            ca_boundaries = gpd.read_file(self.paths.raw_input / self.other_input.ca_path)
+            ca_boundaries = gpd.read_file(self.paths.raw_input / self.geographic.ca_path)
             ca_boundary = ca_boundaries[ca_boundaries["CAUTH25NM"] == self.parameters.ca]
             ca_boundary = ca_boundary[["CAUTH25NM", definitions.GEOMETRY_COL]]
             if ca_boundary.empty:

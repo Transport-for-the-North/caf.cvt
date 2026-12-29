@@ -451,11 +451,14 @@ class Other(ctk.BaseConfig):
         Path to the NCN Sustrans data.
     mastermap_sites: ZipFileEntry
         Configuration for the MasterMap Sites zip file entry.
+    mastermap_paths: ZipFileEntry
+        Configuration for the MasterMap Paths zip file entry.
     """
 
     bus_stops: pathlib.Path
     ncn_sustrans: pathlib.Path
     mastermap_sites: definitions.ZipFileEntry
+    mastermap_paths: definitions.ZipFileEntry
 
     def clean_rural_paths(
         self,
@@ -476,7 +479,7 @@ class Other(ctk.BaseConfig):
             Geospatial rural paths data.
         """
         rural_paths = gpd.read_file(
-            self.hazards.extreme_weather.wildfire.mastermap_paths.path(raw_input),
+            self.mastermap_paths.path(raw_input),
             layer=definitions.MasterMapPaths.get_layer_name(),
             mask=boundary,
             columns=[
