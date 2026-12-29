@@ -149,6 +149,16 @@ class PathConfig(ctk.BaseConfig):
             "wildfire_index.gpkg",
             False,
         ),
+        "minor_roads_model_interim_output": (
+            "model_interim_output",
+            "minor_roads.gpkg",
+            False,
+        ),
+        "mm_paths_model_interim_output": (
+            "model_interim_output",
+            "mm_paths.gpkg",
+            False,
+        ),
         "flooding_risk_vector_overlay_model_interim_output": (
             "model_interim_output",
             "flooding_risk_vector_overlay.gpkg",

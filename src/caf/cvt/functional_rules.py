@@ -2367,6 +2367,38 @@ def _calculate_ignition_potential(
 ) -> xr.DataArray:
     """Calculate the ignition potential based on proximity to IMD and footpaths."""
     LOG.info("Calculating ignition potential...")
+    # TODO (DJ): Use distance relationships rather than coincidence, more robust and like
+    # Moors for the Future report
+    ignition_grid = _get_variable_coincidence(
+        data_or_path=(
+            config.paths.minor_roads_model_interim_output
+            if pathlib.Path.exists(config.paths.minor_roads_model_interim_output)
+            else config.infrastructure.road.minor_road_links(
+                config.paths.raw_input,
+                config.boundary(),
+                config.paths.minor_roads_model_interim_output
+            )
+        ),
+        reference_grid=reference_grid,
+        agg_type="length_m",
+        variable_name="minor_roads",
+    )
+
+    ignition_grid = _get_variable_coincidence(
+        data_or_path=(
+            config.paths.mm_paths_model_interim_output
+            if pathlib.Path.exists(config.paths.mm_paths_model_interim_output)
+            else config.infrastructure.other.clean_rural_paths(
+                config.paths.raw_input,
+                config.boundary(),
+                config.paths.mm_paths_model_interim_output
+            )
+        ),
+        reference_grid=ignition_grid,
+        agg_type="length_m",
+        variable_name="rural_moorland_paths",
+    )
+
     with zipfile.ZipFile(
         config.paths.raw_input / config.hazards.extreme_weather.wildfire.imd.zip_path
     ) as zf, zf.open(config.hazards.extreme_weather.wildfire.imd.file_path.as_posix()) as f:
@@ -2395,36 +2427,6 @@ def _calculate_ignition_potential(
     )
 
     imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
-
-    ignition_grid = _get_variable_coincidence(
-        path=config.infrastructure.road.os_road.path(config.paths.raw_input),
-        layer_name=definitions.OSRoadCols.get_layer_name(),
-        columns=[definitions.OSRoadCols.ROAD_FUNCTION, definitions.GEOMETRY_COL],
-        boundary=boundary,
-        reference_grid=reference_grid,
-        agg_type="length_m",
-        variable_name="minor_roads",
-        filter_mask=lambda data: data[definitions.OSRoadCols.ROAD_FUNCTION].isin(
-            definitions.OSRoadCols.get_minor_road_functions()
-        ),
-    )
-
-    ignition_grid = _get_variable_coincidence(
-        path=config.hazards.extreme_weather.wildfire.mastermap_paths.path(config.paths.raw_input),
-        layer_name=definitions.MasterMapPaths.get_layer_name(),
-        columns=[
-            definitions.MasterMapPaths.LENGTH,
-            definitions.MasterMapPaths.PROVENANCE,
-            definitions.GEOMETRY_COL
-        ],
-        boundary=boundary,
-        reference_grid=ignition_grid,
-        agg_type="length_m",
-        variable_name="rural_moorland_paths",
-        filter_mask=lambda data: data[definitions.MasterMapPaths.PROVENANCE].isin(
-            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
-        ),
-    )
 
     imd_intersection = gpd.overlay(
         reference_grid,
@@ -2486,29 +2488,19 @@ def _calculate_ignition_potential(
 
 
 def _get_variable_coincidence(
-    path: pathlib.Path,
-    layer_name: str,
-    columns: list[str],
-    boundary: gpd.GeoDataFrame,
+    data_or_path: gpd.GeoDataFrame | pathlib.Path,
     reference_grid: gpd.GeoDataFrame,
     agg_type: str, # Aggregation type, either "area_m2" or "length_m"
     variable_name: str,
-    filter_mask: pd.Series | typing.Callable[[gpd.GeoDataFrame], pd.Series] | None = None
 ) -> gpd.GeoDataFrame:
     """Load and combine geospatial data with reference grid to aggregate area/length."""
-    data = gpd.read_file(
-        path,
-        layer=layer_name,
-        columns=columns,
-        mask=boundary
-    )
+    if isinstance(data_or_path, pathlib.Path):
+        data = gpd.read_file(data_or_path)
+    elif isinstance(data_or_path, gpd.GeoDataFrame):
+        data = data_or_path
+    else:
+        raise TypeError("data_or_path must be either pathlib.Path or gpd.GeoDataFrame")
 
-    if callable(filter_mask):
-        data = data[filter_mask(data)]
-    elif filter_mask is not None:
-        data = data[filter_mask]
-
-    data = data.to_crs(definitions.BNG_CRS)
     data_intersection = gpd.overlay(
         reference_grid,
         data[[definitions.GEOMETRY_COL]],
@@ -2516,21 +2508,18 @@ def _get_variable_coincidence(
         keep_geom_type=False,
     )
     if agg_type == "area_m2":
-        data_by_cell = (
-            data_intersection
-            .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
-            .geometry.area.sum()
-            .rename(f"{variable_name}_{agg_type}")
-        )
+        data_intersection["metric"] = data_intersection.geometry.area
     elif agg_type == "length_m":
-        data_by_cell = (
-            data_intersection
-            .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])
-            .geometry.length.sum()
-            .rename(f"{variable_name}_{agg_type}")
-        )
+        data_intersection["metric"] = data_intersection.geometry.length
     else:
         raise ValueError("agg_type must be either 'area_m2' or 'length_m'")
+
+    data_by_cell = (
+        data_intersection
+        .groupby([definitions.ClimateDimensions.X, definitions.ClimateDimensions.Y])["metric"]
+        .sum()
+        .rename(f"{variable_name}_{agg_type}")
+    ).reset_index()
 
     ignition_grid = reference_grid.merge(
         data_by_cell,
@@ -2541,6 +2530,13 @@ def _get_variable_coincidence(
         ignition_grid[f"{variable_name}_{agg_type}"].fillna(0.0)
     )
     return ignition_grid
+
+
+def _imd_bottom_30(
+    imd_path: pathlib.Path,
+    lsoa_path: pathlib.Path,
+) -> gpd.GeoDataFrame:
+    """
 
 
 

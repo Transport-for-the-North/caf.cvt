@@ -916,7 +916,7 @@ class MasterMapPaths(enum.StrEnum):
 
     @classmethod
     def get_rural_moorland_path_provenance(cls) -> list[str]:
-        """Return the provenance string for rural moorland paths."""
+        """Return the provenance string definitions for rural moorland paths."""
         return [
             "OS Rural And OS Height",
             "OS Moorland And OS Height",

@@ -141,6 +141,29 @@ class Road(ctk.BaseConfig):
         )
         return os_road
 
+    def minor_road_links(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame,
+        intermediate_path: pathlib.Path,
+    ) -> gpd.GeoDataFrame:
+        """Read and clean minor road links, then write to file."""
+        LOG.info("Loading minor road links")
+
+        minor_roads = gpd.read_file(
+            self.os_road.path(raw_input),
+            layer=definitions.OSRoadCols.get_layer_name(),
+            columns=[definitions.OSRoadCols.ROAD_FUNCTION, definitions.GEOMETRY_COL],
+            mask=boundary
+        )
+        minor_roads = minor_roads[minor_roads[definitions.OSRoadCols.ROAD_FUNCTION].isin(
+            definitions.OSRoadCols.get_minor_road_functions()
+        )]
+        minor_roads = minor_roads.to_crs(definitions.BNG_CRS)
+        minor_roads.to_file(intermediate_path, driver="GPKG")
+        return minor_roads
+
+
     def noham_road_links(
         self,
         raw_input: pathlib.Path,
@@ -433,6 +456,44 @@ class Other(ctk.BaseConfig):
     bus_stops: pathlib.Path
     ncn_sustrans: pathlib.Path
     mastermap_sites: definitions.ZipFileEntry
+
+    def clean_rural_paths(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame
+    ) -> gpd.GeoDataFrame:
+        """Read, clean and extract rural paths from MasterMap Paths dataset.
+
+        Parameters
+        ----------
+        raw_input
+            Base input path directory
+        boundary
+            Boundary of analysis area.
+
+        Returns
+        -------
+            Geospatial rural paths data.
+        """
+        rural_paths = gpd.read_file(
+            self.hazards.extreme_weather.wildfire.mastermap_paths.path(raw_input),
+            layer=definitions.MasterMapPaths.get_layer_name(),
+            mask=boundary,
+            columns=[
+                definitions.MasterMapPaths.LENGTH,
+                definitions.MasterMapPaths.PROVENANCE,
+                definitions.GEOMETRY_COL
+            ]
+        )
+
+        rural_paths = rural_paths[rural_paths[definitions.MasterMapPaths.PROVENANCE].isin(
+            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
+        )]
+
+
+        rural_paths.to_file(self.paths.mm_paths_model_interim_output, driver="GPKG")
+        return rural_paths
+
 
     def clean_mastermap_sites(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame
