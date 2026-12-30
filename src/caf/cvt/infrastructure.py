@@ -141,6 +141,32 @@ class Road(ctk.BaseConfig):
         )
         return os_road
 
+    def minor_road_links(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame,
+        intermediate_path: pathlib.Path,
+    ) -> gpd.GeoDataFrame:
+        """Read and clean minor road links, then write to file."""
+        LOG.info("Loading minor road links")
+
+        minor_roads = gpd.read_file(
+            self.os_road.path(raw_input),
+            layer=definitions.OSRoadCols.get_layer_name(),
+            columns=[definitions.OSRoadCols.ROAD_FUNCTION, definitions.GEOMETRY_COL],
+            mask=boundary
+        )
+        minor_roads = minor_roads[minor_roads[definitions.OSRoadCols.ROAD_FUNCTION].isin(
+            definitions.OSRoadCols.get_minor_road_functions()
+        )]
+        minor_roads = minor_roads.to_crs(definitions.BNG_CRS)
+        cleaning_funcs.write_to_file(
+            minor_roads,
+            intermediate_path,
+        )
+        return minor_roads
+
+
     def noham_road_links(
         self,
         raw_input: pathlib.Path,
@@ -428,11 +454,58 @@ class Other(ctk.BaseConfig):
         Path to the NCN Sustrans data.
     mastermap_sites: ZipFileEntry
         Configuration for the MasterMap Sites zip file entry.
+    mastermap_paths: ZipFileEntry
+        Configuration for the MasterMap Paths zip file entry.
     """
 
     bus_stops: pathlib.Path
     ncn_sustrans: pathlib.Path
     mastermap_sites: definitions.ZipFileEntry
+    mastermap_paths: definitions.ZipFileEntry
+
+    def clean_rural_paths(
+        self,
+        raw_input: pathlib.Path,
+        boundary: gpd.GeoDataFrame,
+        intermediate_path: pathlib.Path,
+    ) -> gpd.GeoDataFrame:
+        """Read, clean and extract rural paths from MasterMap Paths dataset.
+
+        Parameters
+        ----------
+        raw_input
+            Base input path directory
+        boundary
+            Boundary of analysis area.
+        intermediate_path
+            Path to store intermediate cleaned data.
+
+        Returns
+        -------
+        gpd.GeoDataFrame
+            Geospatial rural paths data.
+        """
+        rural_paths = gpd.read_file(
+            self.mastermap_paths.path(raw_input),
+            layer=definitions.MasterMapPaths.get_layer_name(),
+            mask=boundary,
+            columns=[
+                definitions.MasterMapPaths.LENGTH,
+                definitions.MasterMapPaths.PROVENANCE,
+                definitions.GEOMETRY_COL
+            ]
+        )
+
+        rural_paths = rural_paths[rural_paths[definitions.MasterMapPaths.PROVENANCE].isin(
+            definitions.MasterMapPaths.get_rural_moorland_path_provenance()
+        )]
+
+        cleaning_funcs.write_to_file(
+            rural_paths,
+            intermediate_path,
+        )
+        return rural_paths
+
 
     def clean_mastermap_sites(
         self, raw_input: pathlib.Path, boundary: gpd.GeoDataFrame

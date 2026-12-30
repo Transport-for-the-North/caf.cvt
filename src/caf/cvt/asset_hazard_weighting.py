@@ -94,8 +94,8 @@ def aggregate_consequence_weights(incident_summary: pd.DataFrame) -> pd.DataFram
         {
             "Wind": "Storm",
             "Heat": "Extreme Heat",
-            "Snow": "Extreme Cold",
-            "Cold": "Extreme Cold",
+            "Snow": "Cold Weather",
+            "Cold": "Cold Weather",
             "Subsidence": "Drought",
         }
     )

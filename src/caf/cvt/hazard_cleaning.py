@@ -1,15 +1,22 @@
 """Module for cleaning hazard datasets."""
 
 # LOAD LIBRARIES
+import base64
+import datetime
 import gc
+import json
 import logging
 import pathlib
 import sys
+import time
 import warnings
 
 import fiona
 import geopandas as gpd
+import numpy as np
 import pandas as pd
+import rasterio
+import requests
 import xarray as xr
 
 from caf.cvt import cleaning_funcs, definitions, model_config
@@ -20,9 +27,11 @@ LOG = logging.getLogger(__name__)
 
 # MODULE CONSTANTS
 
-_WIND_SPEED_EXCEEDANCE_THRESHOLD = 20
-_WIND_SPEED_PERCENTILE = 0.99
-_WIND_SPEED_GRID_SIZE_M = 5000
+_SUCCESS_STATUS_CODE = 200
+
+_MISSING_YEAR_MONTH = (2080, 12)
+
+_MINIMUM_GRID_SIZE = 2
 
 # WARNING FILTERS
 
@@ -33,6 +42,17 @@ warnings.filterwarnings(
     "ignore",
     message="numpy.ndarray size changed, may indicate binary incompatibility.*",
     category=RuntimeWarning,
+)
+
+# This warning is raised by xarray when reading when using pydap / webob to read .nc files
+# using the CEDA API, due to cgi being deprecated and slated for removal in python 3.13.
+# The latest versions use legacy-cgi, which is compatible with python 3.13 and above.
+# Therefore, this warning can be safely ignored for now.
+warnings.filterwarnings(
+    "ignore",
+    message=r".*'cgi' is deprecated and slated for removal in Python 3\.13.*",
+    category=DeprecationWarning,
+    module=r"webob\.compat",
 )
 
 ## HAZARDS
@@ -83,569 +103,262 @@ def clean_hazards(config: model_config.Config, boundary: gpd.GeoDataFrame) -> No
 def _clean_extreme_weather(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
     """Clean all extreme weather datasets ready for analysis."""
     LOG.info("Cleaning extreme weather data...")
-    hazard_grid = _clean_hazard_grid(config, boundary)
 
-    _clean_temp_max(config, hazard_grid)
-    _clean_temp_min(config, hazard_grid)
-    _clean_summer_precip(config, hazard_grid)
-    _clean_winter_precip(config, hazard_grid)
-    _clean_rain_days(config, boundary)
-    _clean_drought_index(config, boundary)
-    _clean_hot_summer_days(config, hazard_grid)
-    _clean_extreme_summer_days(config, hazard_grid)
-    _clean_frost_days(config, hazard_grid)
-    _clean_icing_days(config, hazard_grid)
-    _clean_wind_speed(config, boundary)
-    _clean_wind_driven_rain(config, boundary)
+    ceda_token = _get_ceda_token(
+        url=config.parameters.chess_scape.token_url,
+        username=config.parameters.chess_scape.username,
+        password=config.parameters.chess_scape.password,
+        token=config.parameters.chess_scape.token,
+        token_expiry=config.parameters.chess_scape.token_expiry
+    )
+
+    _clean_chess_scape(
+        config=config,
+        boundary=boundary,
+        token=ceda_token
+    )
+
     LOG.info("Finished cleaning extreme weather data.")
 
 
-def _clean_hazard_grid(
-    config: model_config.Config, boundary: gpd.GeoDataFrame
-) -> gpd.GeoDataFrame:
-    """Create and prepare common hazard grid DataFrame for variables on same 12km BNG."""
-    hazard_grid = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.max_temp_summer,
-        mask=boundary,
-        columns=[],
-    )
-    hazard_grid["grid_id"] = range(1, len(hazard_grid) + 1)
-    len_before_filter = len(hazard_grid)
-    hazard_grid = cleaning_funcs.clip_to_boundary(hazard_grid, boundary)
-    filter_removed = len_before_filter - len(hazard_grid)
-    LOG.debug(
-        "Extreme weather grid filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    hazard_grid = cleaning_funcs.explode_to_polygons(hazard_grid, track_part=True)
-    cleaning_funcs.write_to_file(
-        hazard_grid,
-        config.paths.hazard_grid_model_input,
-    )
-    return hazard_grid
+
+def _get_ceda_token(
+        url: str,
+        username: str,
+        password: str,
+        token: str | None = None,
+        token_expiry: str | None = None
+    ) -> str:
+    """Get CEDA access token for authentication to the API."""
+    if token is not None and token_expiry is not None:
+        expiry_date = datetime.datetime.strptime(token_expiry, "%d-%m-%Y %H:%M:%S")
+        if expiry_date < datetime.datetime.now():
+            LOG.info("Pre-generated CEDA API token has expired.")
+        else:
+            LOG.info("Using pre-generated CEDA API token")
+            return token
+
+    LOG.info("No valid token provided. Requesting CEDA API access token")
+    token = base64.b64encode(f"{username}:{password}".encode()).decode('ascii')
+    headers = {
+        "Authorization": f"Basic {token}"
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, timeout=10)
+    except requests.exceptions.Timeout as e:
+        raise RuntimeError("Request to CEDA API timed out.") from e
+
+    response_data = json.loads(response.text)
+    if response.status_code == _SUCCESS_STATUS_CODE:
+        return response_data["access_token"]
+
+    raise RuntimeError(f"Failed to get CEDA token: {response.text}")
 
 
-def _clean_temp_max(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean max summer temperature change projections, then write to file."""
-    LOG.info("Cleaning summer maximum temperature change projections.")
-    temp_max = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.max_temp_summer,
-        columns=["tasmax_summer_01_20_median", "tasmax_summer_change_40_median"],
-    )
-    temp_max["grid_id"] = range(1, len(temp_max) + 1)
-    temp_max = temp_max.drop(columns=[definitions.GEOMETRY_COL])
-    temp_max = temp_max.rename(
-        columns={
-            "tasmax_summer_01_20_median": (
-                f"{definitions.ExtremeHeatCols.MAX_TEMP_SUMMER}_{definitions.Scenarios.CURRENT}"
-            ),
-            "tasmax_summer_change_40_median": (
-                f"{definitions.ExtremeHeatCols.MAX_TEMP_SUMMER}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    temp_max[
-        f"{definitions.ExtremeHeatCols.MAX_TEMP_SUMMER}_{definitions.Scenarios.FUTURE}"
-    ] = (
-        temp_max[
-            f"{definitions.ExtremeHeatCols.MAX_TEMP_SUMMER}_{definitions.Scenarios.CURRENT}"
-        ]
-        + temp_max[
-            f"{definitions.ExtremeHeatCols.MAX_TEMP_SUMMER}_{definitions.Scenarios.FUTURE}"
-        ]
-    )
-    len_before_filter = len(temp_max)
-    temp_max = temp_max[temp_max["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(temp_max)
-    LOG.debug(
-        "Summer max temperature change projections filtered - %s of %s (%.1f percent) rows "
-        "removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(temp_max, config.paths.summer_max_temperature_model_input)
-
-
-def _clean_temp_min(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean min winter temperature change projections, then write to file."""
-    LOG.info("Cleaning winter minimum temperature change projections.")
-    temp_min = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.min_temp_winter,
-        columns=["tasmin_winter_01_20_median", "tasmin_winter_change_40_median"],
-    )
-    temp_min["grid_id"] = range(1, len(temp_min) + 1)
-    temp_min = temp_min.drop(columns=[definitions.GEOMETRY_COL])
-    temp_min = temp_min.rename(
-        columns={
-            "tasmin_winter_01_20_median": (
-                f"{definitions.ExtremeColdCols.MIN_TEMP_WINTER}_{definitions.Scenarios.CURRENT}"
-            ),
-            "tasmin_winter_change_40_median": (
-                f"{definitions.ExtremeColdCols.MIN_TEMP_WINTER}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    temp_min[
-        f"{definitions.ExtremeColdCols.MIN_TEMP_WINTER}_{definitions.Scenarios.FUTURE}"
-    ] = (
-        temp_min[
-            f"{definitions.ExtremeColdCols.MIN_TEMP_WINTER}_{definitions.Scenarios.CURRENT}"
-        ]
-        + temp_min[
-            f"{definitions.ExtremeColdCols.MIN_TEMP_WINTER}_{definitions.Scenarios.FUTURE}"
-        ]
-    )
-    len_before_filter = len(temp_min)
-    temp_min = temp_min[temp_min["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(temp_min)
-    LOG.debug(
-        "Winter minimum temperature change projections filtered - %s of %s (%.1f percent) "
-        "rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        temp_min,
-        config.paths.winter_min_temperature_model_input,
+def _get_chess_scape_url(
+    rcp: str,
+    year: int,
+    month: int,
+    variable: str,
+    resolution: str = "1km",
+    timescale: str = "daily",
+    realisation: str = "01",
+    bias_corrected: bool = True
+) -> str:
+    """Return the specific URL for a climate dataset."""
+    return (
+        f"dap2://dap.ceda.ac.uk/thredds/dodsC/badc/deposited2021/chess-scape/data/"
+        f"rcp{rcp}{'_bias-corrected' if bias_corrected else ''}/{realisation}/{timescale}"
+        f"/{variable}/chess-scape_rcp{rcp}{'_bias-corrected' if bias_corrected else ''}_"
+        f"{realisation}_{variable}_uk_{resolution}_{timescale}_{year}{month:02d}01-{year}{month:02d}30.nc"
     )
 
 
-def _clean_summer_precip(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean summer precipitation change projections, then write to file."""
-    LOG.info("Cleaning summer precipitation change projections.")
-    precip_sum = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.precip_summer,
-        columns=["pr_summer_01_20_median", "pr_summer_change_40_median"],
-    )
-    precip_sum["grid_id"] = range(1, len(precip_sum) + 1)
-    precip_sum = precip_sum.drop(columns=[definitions.GEOMETRY_COL])
-    precip_sum = precip_sum.rename(
-        columns={
-            "pr_summer_01_20_median": (
-                f"{definitions.DroughtCols.PRECIP_SUMMER}_{definitions.Scenarios.CURRENT}"
-            ),
-            "pr_summer_change_40_median": (
-                f"{definitions.DroughtCols.PRECIP_SUMMER}_pct_chg_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    precip_sum[f"{definitions.DroughtCols.PRECIP_SUMMER}_{definitions.Scenarios.FUTURE}"] = (
-        precip_sum[f"{definitions.DroughtCols.PRECIP_SUMMER}_{definitions.Scenarios.CURRENT}"]
-        * (
-            1
-            + (
-                precip_sum[
-                    f"{definitions.DroughtCols.PRECIP_SUMMER}_pct_chg_{definitions.Scenarios.FUTURE}"
-                ]
-                / 100
+def _read_clean_chess_scape_file(
+    url: str,
+    max_retries: int,
+    variable: str,
+    sentinel: float,
+    bounds: tuple[float, float, float, float],
+    boundary: gpd.GeoDataFrame,
+    boundary_mask: xr.DataArray | None,
+    session: requests.Session,
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Read and clean CHESS-SCAPE climate data for a given RCP, year, month, and variable."""
+    for attempt in range(max_retries):
+        try:
+            with xr.open_dataset(
+                url,
+                engine="pydap",
+                session=session
+            ) as ds:
+                data = ds[variable]
+                min_x, min_y, max_x, max_y = bounds
+                data = data.sel(
+                    x=slice(min_x, max_x),
+                    y=slice(min_y, max_y)
+                )
+                if boundary_mask is None:
+                    boundary_mask = _build_chess_scape_boundary_mask(data, boundary)
+                data = data.where(boundary_mask, drop=True)
+                cleaned = (
+                    data
+                    .where(data != sentinel)
+                )
+                # Ruff prefers notna() to notnull(), but notna() unavailable for xr.DataArray
+                valid_cells = cleaned.notnull().any(dim=definitions.ClimateDimensions.TIME)  # noqa: PD004
+                cleaned = cleaned.where(valid_cells, drop=True)
+                return cleaned.load(), boundary_mask
+        except Exception as e:
+            if not isinstance(
+                e,
+                (
+                    requests.exceptions.HTTPError, # Too many requests (429)
+                    requests.exceptions.RetryError, # Retry attempts exhausted
+                    requests.exceptions.ConnectionError, # Max retries exceeded with url
+                    requests.exceptions.ChunkedEncodingError, # Response ended prematurely
+                )
+            ):
+                raise
+            wait = 2 ** attempt
+            LOG.warning(
+                "Rate limited by server. Retrying in %s seconds... (attempt %s/%s)",
+                wait,
+                attempt + 1,
+                max_retries,
             )
-        )
-    )
-    precip_sum = precip_sum.drop(
-        columns=[
-            f"{definitions.DroughtCols.PRECIP_SUMMER}_pct_chg_{definitions.Scenarios.FUTURE}"
-        ]
-    )
-    len_before_filter = len(precip_sum)
-    precip_sum = precip_sum[precip_sum["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(precip_sum)
-    LOG.debug(
-        "Summer precipitation change projections filtered - %s of %s (%.1f percent) rows "
-        "removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(precip_sum, config.paths.summer_precipitation_model_input)
+            time.sleep(wait)
+            continue
+
+    raise RuntimeError("Failed to open CHESS-SCAPE dataset after multiple retries.")
 
 
-def _clean_winter_precip(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean winter precipitation change projections, then write to file."""
-    LOG.info("Cleaning winter precipitation change projections.")
-    precip_win = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.precip_winter,
-        columns=["pr_winter_01_20_median", "pr_winter_change_40_median"],
-    )
-    precip_win["grid_id"] = range(1, len(precip_win) + 1)
-    precip_win = precip_win.drop(columns=[definitions.GEOMETRY_COL])
-    precip_win = precip_win.rename(
-        columns={
-            "pr_winter_01_20_median": (
-                f"{definitions.StormCols.PRECIP_WINTER}_{definitions.Scenarios.CURRENT}"
-            ),
-            "pr_winter_change_40_median": (
-                f"{definitions.StormCols.PRECIP_WINTER}_pct_chg_{definitions.Scenarios.FUTURE}"
-            ),
+def _build_chess_scape_boundary_mask(
+    climate_data: xr.DataArray,
+    boundary: gpd.GeoDataFrame,
+) -> xr.DataArray:
+    """Build a reusable CHESS-SCAPE mask for cells intersecting the boundary."""
+    boundary_bng = boundary.to_crs(definitions.BNG_CRS)
+    geometry = boundary_bng.geometry.union_all()
+
+    x_values = climate_data[definitions.ClimateDimensions.X].to_numpy()
+    y_values = climate_data[definitions.ClimateDimensions.Y].to_numpy()
+
+    if x_values.size < _MINIMUM_GRID_SIZE or y_values.size < _MINIMUM_GRID_SIZE:
+        raise ValueError("CHESS-SCAPE data must contain at least two x and y values.")
+
+    # Estimate grid cell size based on differences between consecutive x and y values
+    dx = float(np.abs(np.diff(x_values)).mean())
+    dy = float(np.abs(np.diff(y_values)).mean())
+
+    x_min = float(x_values.min()) - (dx / 2)
+    y_max = float(y_values.max()) + (dy / 2)
+    transform = rasterio.transform.from_origin(x_min, y_max, dx, dy)
+
+    mask = rasterio.features.rasterize( # Calculate mask for cells intersecting the boundary
+        [(geometry, 1)],
+        out_shape=(len(y_values), len(x_values)),
+        transform=transform,
+        fill=0,
+        all_touched=True,
+        dtype="uint8",
+    ).astype(bool)
+
+    # Align mask with CHESS-SCAPE grid orientation
+    if y_values[0] < y_values[-1]:
+        mask = np.flipud(mask)
+    if x_values[0] > x_values[-1]:
+        mask = np.fliplr(mask)
+
+    return xr.DataArray(
+        mask,
+        coords={
+            definitions.ClimateDimensions.Y: climate_data[definitions.ClimateDimensions.Y],
+            definitions.ClimateDimensions.X: climate_data[definitions.ClimateDimensions.X]
         },
+        dims=(definitions.ClimateDimensions.Y, definitions.ClimateDimensions.X),
     )
-    precip_win[f"{definitions.StormCols.PRECIP_WINTER}_{definitions.Scenarios.FUTURE}"] = (
-        precip_win[f"{definitions.StormCols.PRECIP_WINTER}_{definitions.Scenarios.CURRENT}"]
-        * (
-            1
-            + (
-                precip_win[
-                    f"{definitions.StormCols.PRECIP_WINTER}_pct_chg_{definitions.Scenarios.FUTURE}"
-                ]
-                / 100
+
+
+def _process_variable_for_scenario(
+    scenario: str,
+    max_retries: int,
+    variable: str,
+    sentinel: float,
+    bounds: tuple[float, float, float, float],
+    boundary: gpd.GeoDataFrame,
+    boundary_mask: xr.DataArray | None,
+    session: requests.Session,
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Read and clean CHESS-SCAPE climate data for variable in entire scenario period."""
+    params = scenario.get_chess_scape_params()
+    LOG.info(
+        "Reading CHESS-SCAPE data for %s variable, %s scenario (RCP%s %s-%s)",
+        variable,
+        scenario,
+        params["rcp"],
+        params["start_year"],
+        params["end_year"]
+    )
+    monthly_data = []
+    for year in range(params["start_year"], params["end_year"] + 1):
+        LOG.info("Processing %s %s data.", variable, year)
+        for month in range(1, 13):
+            if (year, month) == _MISSING_YEAR_MONTH:
+                continue
+            url = _get_chess_scape_url(
+                params["rcp"],
+                year,
+                month,
+                variable
             )
-        )
-    )
-    precip_win = precip_win.drop(
-        columns=[
-            f"{definitions.StormCols.PRECIP_WINTER}_pct_chg_{definitions.Scenarios.FUTURE}"
-        ]
-    )
-    len_before_filter = len(precip_win)
-    precip_win = precip_win[precip_win["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(precip_win)
-    LOG.debug(
-        "Winter precipitation change projections filtered - %s of %s (%.1f percent) rows "
-        "removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(precip_win, config.paths.winter_precipitation_model_input)
-
-
-def _clean_rain_days(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Read and clean 10mm rain days observations, then write to file."""
-    LOG.info("Cleaning 10mm rain days observations.")
-    rain_days = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.rain_days,
-        mask=boundary,
-    )
-    len_before_filter = len(rain_days)
-    rain_days = cleaning_funcs.clip_to_boundary(rain_days, boundary)
-    rain_days = rain_days.rename(
-        columns={
-            "Rain10mmDays": (
-                f"{definitions.StormCols.RAIN_DAYS}_{definitions.Scenarios.CURRENT}"
+            month_data, boundary_mask = _read_clean_chess_scape_file(
+                url,
+                max_retries,
+                variable,
+                sentinel,
+                bounds,
+                boundary,
+                boundary_mask,
+                session,
             )
-        }
-    )
-    filter_removed = len_before_filter - len(rain_days)
-    LOG.debug(
-        "10mm rain days 1991-2020 filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    rain_days = cleaning_funcs.explode_to_polygons(rain_days)
-    cleaning_funcs.write_to_file(rain_days, config.paths.rain_days_model_input)
+            monthly_data.append(month_data)
+    if not monthly_data:
+        raise ValueError(f"No CHESS-SCAPE time slices found for scenario '{scenario}'.")
+    return xr.concat(
+        monthly_data,
+        dim=definitions.ClimateDimensions.TIME
+    ).sortby(definitions.ClimateDimensions.TIME), boundary_mask
 
 
-def _clean_drought_index(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Read and clean drought severity index data, then write to file."""
-    LOG.info("Cleaning drought severity index data.")
-    drought_index = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.drought_index,
-        mask=boundary,
-        columns=["DSI12_baseline_00_17_median", "DSI12_40_median"],
-    )
-    drought_index = drought_index.rename(
-        columns={
-            "DSI12_baseline_00_17_median": (
-                f"{definitions.DroughtCols.DROUGHT_SEVERITY_INDEX}_{definitions.Scenarios.CURRENT}"
-            ),
-            "DSI12_40_median": (
-                f"{definitions.DroughtCols.DROUGHT_SEVERITY_INDEX}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    len_before_filter = len(drought_index)
-    drought_index = cleaning_funcs.clip_to_boundary(drought_index, boundary)
-    filter_removed = len_before_filter - len(drought_index)
-    LOG.debug(
-        "Drought severity index filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    drought_index = cleaning_funcs.explode_to_polygons(drought_index)
-    cleaning_funcs.write_to_file(
-        drought_index, config.paths.drought_severity_index_model_input
-    )
+def _clean_chess_scape(
+    config: model_config.Config,
+    boundary: gpd.GeoDataFrame,
+    token: str,
+) -> None:
+    """Read, clean, and write CHESS-SCAPE variables for all configured scenarios."""
+    bounds = boundary.total_bounds
+    boundary_mask: xr.DataArray | None = None
 
-
-def _clean_hot_summer_days(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean hot summer days projections, then write to file."""
-    LOG.info("Cleaning hot summer days projections.")
-    hot_days = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.hot_days,
-        columns=["HSD_baseline_01_20_median", "HSD_40_median"],
-    )
-    hot_days["grid_id"] = range(1, len(hot_days) + 1)
-    hot_days = hot_days.drop(columns=[definitions.GEOMETRY_COL])
-    hot_days = hot_days.rename(
-        columns={
-            "HSD_baseline_01_20_median": (
-                f"{definitions.ExtremeHeatCols.HOT_SUMMER_DAYS}_{definitions.Scenarios.CURRENT}"
-            ),
-            "HSD_40_median": (
-                f"{definitions.ExtremeHeatCols.HOT_SUMMER_DAYS}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    len_before_filter = len(hot_days)
-    hot_days = hot_days[hot_days["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(hot_days)
-    LOG.debug(
-        "Hot summer days projections filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(hot_days, config.paths.hot_summer_days_model_input)
-
-
-def _clean_extreme_summer_days(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean extreme summer days projections, then write to file."""
-    LOG.info("Cleaning extreme summer days projections.")
-    extr_days = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.extreme_summer_days,
-        columns=["ESD_baseline_01_20_median", "ESD_40_median"],
-    )
-    extr_days["grid_id"] = range(1, len(extr_days) + 1)
-    extr_days = extr_days.drop(columns=[definitions.GEOMETRY_COL])
-    extr_days = extr_days.rename(
-        columns={
-            "ESD_baseline_01_20_median": (
-                f"{definitions.ExtremeHeatCols.EXTREME_SUMMER_DAYS}_{definitions.Scenarios.CURRENT}"
-            ),
-            "ESD_40_median": (
-                f"{definitions.ExtremeHeatCols.EXTREME_SUMMER_DAYS}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    len_before_filter = len(extr_days)
-    extr_days = extr_days[extr_days["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(extr_days)
-    LOG.debug(
-        "Extreme summer days projections filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(
-        extr_days,
-        config.paths.extreme_summer_days_model_input,
-    )
-
-
-def _clean_frost_days(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean frost days projections, then write to file."""
-    LOG.info("Cleaning frost days projections.")
-    frost_days = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.frost_days,
-        columns=["FrostDays_baseline_01_20_median", "FrostDays_40_median"],
-    )
-    frost_days["grid_id"] = range(1, len(frost_days) + 1)
-    frost_days = frost_days.drop(columns=[definitions.GEOMETRY_COL])
-    frost_days = frost_days.rename(
-        columns={
-            "FrostDays_baseline_01_20_median": (
-                f"{definitions.ExtremeColdCols.FROST_DAYS}_{definitions.Scenarios.CURRENT}"
-            ),
-            "FrostDays_40_median": (
-                f"{definitions.ExtremeColdCols.FROST_DAYS}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    len_before_filter = len(frost_days)
-    frost_days = frost_days[frost_days["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(frost_days)
-    LOG.debug(
-        "Frost days projections filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(frost_days, config.paths.frost_days_model_input)
-
-
-def _clean_icing_days(config: model_config.Config, grid: gpd.GeoDataFrame) -> None:
-    """Read and clean icing days projections, then write to file."""
-    LOG.info("Cleaning icing days projections.")
-    ice_days = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.icing_days,
-        columns=["IcingDays_baseline_01_20_median", "IcingDays_40_median"],
-    )
-    ice_days["grid_id"] = range(1, len(ice_days) + 1)
-    ice_days = ice_days.drop(columns=[definitions.GEOMETRY_COL])
-    ice_days = ice_days.rename(
-        columns={
-            "IcingDays_baseline_01_20_median": (
-                f"{definitions.ExtremeColdCols.ICING_DAYS}_{definitions.Scenarios.CURRENT}"
-            ),
-            "IcingDays_40_median": (
-                f"{definitions.ExtremeColdCols.ICING_DAYS}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    len_before_filter = len(ice_days)
-    ice_days = ice_days[ice_days["grid_id"].isin(grid["grid_id"])]
-    filter_removed = len_before_filter - len(ice_days)
-    LOG.debug(
-        "Icing days projections filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    cleaning_funcs.write_to_file(ice_days, config.paths.icing_days_model_input)
-
-
-def _clean_wind_speed(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Read wind speed projections, calculate metrics, clean, then write to file."""
-    LOG.info("Cleaning wind speed projections.")
-    windspd_current_agg, len_before_filter_current = _read_wind_speed_reduce(
-        config.paths.raw_input / config.hazards.extreme_weather.wind_speed["1990_2000"],
-        definitions.Scenarios.CURRENT,
-    )
-    windspd_future_agg, len_before_filter_future = _read_wind_speed_reduce(
-        config.paths.raw_input / config.hazards.extreme_weather.wind_speed["2070_2080"],
-        definitions.Scenarios.FUTURE,
-    )
-
-    metric_cols = [
-        f"{definitions.StormCols.WIND_SPEED}_{definitions.Scenarios.CURRENT}",
-        f"{definitions.StormCols.EXCEEDANCE_DAYS}_{definitions.Scenarios.CURRENT}",
-        f"{definitions.StormCols.WIND_SPEED}_{definitions.Scenarios.FUTURE}",
-        f"{definitions.StormCols.EXCEEDANCE_DAYS}_{definitions.Scenarios.FUTURE}",
-    ]
-
-    len_before_filter = len_before_filter_current + len_before_filter_future
-
-    windspd_combined = windspd_current_agg.merge(
-        windspd_future_agg,
-        on=["projection_y_coordinate", "projection_x_coordinate", "latitude", "longitude"],
-        how="outer",
-    ).fillna({col: 0 for col in metric_cols})
-
-    windspd_combined[definitions.GEOMETRY_COL] = [
-        cleaning_funcs.convert_point_to_grid(x, y, _WIND_SPEED_GRID_SIZE_M)
-        for x, y in zip(
-            windspd_combined["projection_x_coordinate"],
-            windspd_combined["projection_y_coordinate"],
-            strict=False,
-        )
-    ]
-    windspd_combined = gpd.GeoDataFrame(
-        windspd_combined, geometry=definitions.GEOMETRY_COL, crs=definitions.BNG_CRS
-    )
-    windspd_combined = windspd_combined[[*metric_cols, definitions.GEOMETRY_COL]]
-    windspd_combined = cleaning_funcs.clip_to_boundary(windspd_combined, boundary)
-    filter_removed = len_before_filter - len(windspd_combined)
-    LOG.debug(
-        "Wind speed projections filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    windspd_combined = cleaning_funcs.explode_to_polygons(windspd_combined)
-    cleaning_funcs.write_to_file(windspd_combined, config.paths.wind_speed_model_input)
-
-
-def _read_wind_speed_reduce(xr_path: pathlib.Path, scenario: str) -> tuple[pd.DataFrame, int]:
-    """Read wind speed projections, calculate metrics and return a merged dataframe."""
-    windspd_dataset = xr.open_dataset(xr_path)
-    var = "wsgmax10m"
-
-    # Compute exceedance and percentile aggregations
-    exceedance_dataset = _calculate_windspd_exceedance(
-        windspd_dataset, _WIND_SPEED_EXCEEDANCE_THRESHOLD, var, scenario
-    )
-    percentile_dataset = _calculate_windspd_percentile(
-        windspd_dataset, _WIND_SPEED_PERCENTILE, var, scenario=scenario
-    )
-
-    windspd_aggregations = xr.merge(
-        [exceedance_dataset, percentile_dataset], compat="override"
-    )
-    windspd_dataframe = windspd_aggregations.to_dataframe().reset_index()
-    len_before_filter = windspd_dataset.sizes["time"]
-
-    return windspd_dataframe, len_before_filter
-
-
-def _calculate_windspd_exceedance(
-    windspd_data: xr.Dataset, threshold: int, variable: str, scenario: str
-) -> xr.Dataset:
-    """Compute average exceedance days per geometry for values above a given threshold."""
-    # boolean exceedance mask
-    exceedance = windspd_data[variable] > threshold
-
-    # count exceedance days per year, per grid cell
-    exceedance_per_year = exceedance.groupby("year").sum(dim="time")
-
-    # average exceedance across years
-    avg_exc = exceedance_per_year.mean(dim="year")
-
-    # store in a Dataset with a named variable
-    return avg_exc.to_dataset(name=f"{definitions.StormCols.EXCEEDANCE_DAYS}_{scenario}")
-
-
-def _calculate_windspd_percentile(
-    windspd_data: xr.Dataset, quantile: float, variable: str, scenario: str
-) -> xr.Dataset:
-    """Calculate the wind speed percentiles per geometry for a given variable."""
-    pct = windspd_data[variable].quantile(quantile, dim="time")
-    return pct.to_dataset(name=f"{definitions.StormCols.WIND_SPEED}_{scenario}")
-
-
-def _clean_wind_driven_rain(config: model_config.Config, boundary: gpd.GeoDataFrame) -> None:
-    """Read and clean wind driven rain index data, then write to file."""
-    LOG.info("Cleaning wind driven rain index data.")
-    wind_driven_rain = gpd.read_file(
-        config.paths.raw_input / config.hazards.extreme_weather.wdr_index,
-        mask=boundary,
-        columns=["WDR_baseline_Median", "WDR_40_Median", "x_coord", "y_coord"],
-    )
-    len_before_filter = len(wind_driven_rain)
-    # Aggregate by wind direction to calculate mean wind speed
-    wind_driven_rain = (
-        wind_driven_rain.groupby(["x_coord", "y_coord"])
-        .agg(
-            {
-                "WDR_baseline_Median": "mean",
-                "WDR_40_Median": "mean",
-                definitions.GEOMETRY_COL: "first",
-            }
-        )
-        .reset_index()
-    )
-
-    wind_driven_rain = wind_driven_rain.drop(columns=["x_coord", "y_coord"])
-    wind_driven_rain = wind_driven_rain.rename(
-        columns={
-            "WDR_baseline_Median": (
-                f"{definitions.StormCols.WIND_DRIVEN_RAIN_INDEX}_{definitions.Scenarios.CURRENT}"
-            ),
-            "WDR_40_Median": (
-                f"{definitions.StormCols.WIND_DRIVEN_RAIN_INDEX}_{definitions.Scenarios.FUTURE}"
-            ),
-        }
-    )
-    wind_driven_rain = gpd.GeoDataFrame(
-        wind_driven_rain, geometry=definitions.GEOMETRY_COL, crs="EPSG:3857"
-    )
-    wind_driven_rain = cleaning_funcs.clip_to_boundary(wind_driven_rain, boundary)
-    filter_removed = len_before_filter - len(wind_driven_rain)
-    LOG.debug(
-        "Wind driven rain index filtered - %s of %s (%.1f percent) rows removed",
-        filter_removed,
-        len_before_filter,
-        (filter_removed / len_before_filter) * 100,
-    )
-    wind_driven_rain = cleaning_funcs.explode_to_polygons(wind_driven_rain)
-    cleaning_funcs.write_to_file(
-        wind_driven_rain,
-        config.paths.wind_driven_rain_model_input,
-    )
+    for variable in config.parameters.chess_scape.variables:
+        LOG.info("Cleaning CHESS-SCAPE %s data.", variable)
+        for scenario in definitions.Scenarios:
+            session = requests.Session() # Create a new session for each scenario
+            session.headers.update({"Authorization": f"Bearer {token}"})
+            variable_scenario, boundary_mask = _process_variable_for_scenario(
+                scenario=scenario,
+                max_retries=config.parameters.chess_scape.max_access_retries,
+                variable=variable,
+                sentinel=config.parameters.chess_scape.sentinel,
+                bounds=bounds,
+                boundary=boundary,
+                boundary_mask=boundary_mask,
+                session=session,
+            )
+            variable_scenario.to_netcdf(
+                config.paths.chess_scape_model_input(variable, scenario),
+                engine="netcdf4"
+            )
 
 
 ### FLOODING
@@ -687,7 +400,7 @@ def _clean_rofrs_rofsw(config: model_config.Config, boundary: gpd.GeoDataFrame) 
                     config.paths.flooding_type_scenario_model_input(flooding_type, scenario)
                 ),
                 rename_risk_col=f"{flooding_type}_flooding_likelihood_{scenario}",
-                climate_change=(scenario == definitions.Scenarios.FUTURE),
+                climate_change=(scenario == definitions.Scenarios.FUTURE_2DEG),
                 bng_codes=bng_codes,
                 all_empty=all_empty,
             )
@@ -855,37 +568,37 @@ def _clean_ground_stability(config: model_config.Config, boundary: gpd.GeoDataFr
 def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame) -> bool:
     """Clean premium GeoSure data then write to file."""
     geosure_layers = {
-        definitions.GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.collapsible_deposits,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COMPRESSIBLE_GROUND: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.compressible_ground,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.LANDSLIDES: gpd.read_file(
+        definitions.GroundStabilitySubHazards.LANDSLIDES: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.landslides,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.RUNNING_SAND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.RUNNING_SAND: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.running_sands,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SHRINK_SWELL: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SHRINK_SWELL: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.shrink_swell,
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SOLUBLE_ROCKS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SOLUBLE_ROCKS: gpd.read_file(
             config.paths.raw_input
             / config.hazards.ground_stability.geosure.premium.soluble_rocks,
             mask=boundary,
@@ -907,7 +620,9 @@ def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFra
         geosure_data_clean = geosure_data.rename(
             columns={"CLASS": f"{geohazard}_{definitions.Scenarios.CURRENT}"}
         )
-        geosure_data_clean[f"{geohazard}_{definitions.Scenarios.FUTURE}"] = geosure_data_clean[
+        geosure_data_clean[
+            f"{geohazard}_{definitions.Scenarios.FUTURE_2DEG}"
+        ] = geosure_data_clean[
             f"{geohazard}_{definitions.Scenarios.CURRENT}"
         ]
         geosure_layers[geohazard] = cleaning_funcs.clip_to_boundary(
@@ -946,7 +661,7 @@ def _clean_premium_geosure(config: model_config.Config, boundary: gpd.GeoDataFra
 def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame) -> bool:
     """Clean GeoSureHexGrids data, merge by nearest centroids, then write to file."""
     geosure_layers = {
-        definitions.GroundStabilityLikelihoodCols.COLLAPSIBLE_DEPOSITS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COLLAPSIBLE_DEPOSITS: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -954,7 +669,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.COMPRESSIBLE_GROUND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.COMPRESSIBLE_GROUND: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -962,7 +677,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.LANDSLIDES: gpd.read_file(
+        definitions.GroundStabilitySubHazards.LANDSLIDES: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -970,7 +685,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.RUNNING_SAND: gpd.read_file(
+        definitions.GroundStabilitySubHazards.RUNNING_SAND: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -978,7 +693,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SHRINK_SWELL: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SHRINK_SWELL: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -986,7 +701,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
             mask=boundary,
             columns=["CLASS"],
         ),
-        definitions.GroundStabilityLikelihoodCols.SOLUBLE_ROCKS: gpd.read_file(
+        definitions.GroundStabilitySubHazards.SOLUBLE_ROCKS: gpd.read_file(
             f"zip://"
             f"{config.paths.raw_input / config.hazards.ground_stability.geosure.open.zip_path}"
             f"!{config.hazards.ground_stability.geosure.open.file_path}",
@@ -1040,7 +755,7 @@ def _clean_open_geosure(config: model_config.Config, boundary: gpd.GeoDataFrame)
 
     geosure_likelihood_cols = [col for col in geosure.columns if "_likelihood" in col]
     for col in geosure_likelihood_cols:  # Duplicate likelihood cols for future scenario
-        geosure[f"{col}_{definitions.Scenarios.FUTURE}"] = geosure[col]
+        geosure[f"{col}_{definitions.Scenarios.FUTURE_2DEG}"] = geosure[col]
         geosure = geosure.rename(columns={col: f"{col}_{definitions.Scenarios.CURRENT}"})
     geosure_likelihood_cols = [col for col in geosure.columns if "_likelihood" in col]
     geosure = geosure[[*geosure_likelihood_cols, definitions.GEOMETRY_COL]]
@@ -1106,3 +821,7 @@ def _clean_national_coastal_erosion_risk_mapping(
         )
 
     return all_empty
+
+
+
+
