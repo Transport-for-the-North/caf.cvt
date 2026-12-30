@@ -560,6 +560,14 @@ class WildfireSubHazards(RiskColumn):
             WildfireSubHazards.EXCEPTIONAL_DANGER: 52.36,
         }[self]
 
+    @classmethod
+    def get_wildfire_frequency_weights(cls) -> dict[WildfireSubHazards, float]:
+        """Return the wildfire frequency weights for a wildfire subhazard."""
+        return {
+            WildfireSubHazards.FUEL_SUSCEPTIBILITY: 1.0,
+            WildfireSubHazards.IGNITION_POTENTIAL: 1.0,
+        }
+
     def get_fuel_susceptibility_map(self) -> dict[int, float]:
         """Return the fuel susceptibility mapping for a wildfire subhazard."""
         return {

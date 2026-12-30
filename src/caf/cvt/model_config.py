@@ -149,6 +149,11 @@ class PathConfig(ctk.BaseConfig):
             "wildfire_index.gpkg",
             False,
         ),
+        "fire_weather_index_model_interim_output": (
+            "model_interim_output",
+            "fire_weather_index.gpkg",
+            False,
+        ),
         "minor_roads_model_interim_output": (
             "model_interim_output",
             "minor_roads.gpkg",
@@ -1033,10 +1038,11 @@ class StructureVulnerabilityConfig(ctk.BaseConfig):
 class ExtremeWeatherImportanceWeights(ctk.BaseConfig):
     """Weights for the extreme weather sub-hazards."""
 
-    extreme_heat: float = 0.25
-    cold_weather: float = 0.25
-    drought: float = 0.25
-    storm: float = 0.25
+    extreme_heat: float = 0.2
+    cold_weather: float = 0.2
+    drought: float = 0.2
+    storm: float = 0.2
+    wildfire: float = 0.2
 
     def as_mapping(self) -> dict[RiskColumn, float]:
         """Return weights keyed by risk columns."""
@@ -1045,6 +1051,7 @@ class ExtremeWeatherImportanceWeights(ctk.BaseConfig):
             ExtremeWeatherSubHazards.COLD_WEATHER: self.cold_weather,
             ExtremeWeatherSubHazards.DROUGHT: self.drought,
             ExtremeWeatherSubHazards.STORM: self.storm,
+            ExtremeWeatherSubHazards.WILDFIRE: self.wildfire,
         }
 
 
