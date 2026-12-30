@@ -12,6 +12,7 @@ import osbng
 import yaml
 
 from caf import cvt
+from caf.cvt import cleaning_funcs
 
 _NAME = pathlib.Path(__file__).stem
 
@@ -116,9 +117,9 @@ def _grid_centroids(
         grid_gdf.geometry.intersects(boundary_geometry)
     ]
 
-    grid_gdf.to_file(
-        output_path,
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        grid_gdf,
+        output_path
     )
 
     return [(geom.centroid.x, geom.centroid.y) for geom in grid_gdf.geometry]

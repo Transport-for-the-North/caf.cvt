@@ -160,7 +160,10 @@ class Road(ctk.BaseConfig):
             definitions.OSRoadCols.get_minor_road_functions()
         )]
         minor_roads = minor_roads.to_crs(definitions.BNG_CRS)
-        minor_roads.to_file(intermediate_path, driver="GPKG")
+        cleaning_funcs.write_to_file(
+            minor_roads,
+            intermediate_path,
+        )
         return minor_roads
 
 
@@ -463,7 +466,8 @@ class Other(ctk.BaseConfig):
     def clean_rural_paths(
         self,
         raw_input: pathlib.Path,
-        boundary: gpd.GeoDataFrame
+        boundary: gpd.GeoDataFrame,
+        intermediate_path: pathlib.Path,
     ) -> gpd.GeoDataFrame:
         """Read, clean and extract rural paths from MasterMap Paths dataset.
 
@@ -473,9 +477,12 @@ class Other(ctk.BaseConfig):
             Base input path directory
         boundary
             Boundary of analysis area.
+        intermediate_path
+            Path to store intermediate cleaned data.
 
         Returns
         -------
+        gpd.GeoDataFrame
             Geospatial rural paths data.
         """
         rural_paths = gpd.read_file(
@@ -493,8 +500,10 @@ class Other(ctk.BaseConfig):
             definitions.MasterMapPaths.get_rural_moorland_path_provenance()
         )]
 
-
-        rural_paths.to_file(self.paths.mm_paths_model_interim_output, driver="GPKG")
+        cleaning_funcs.write_to_file(
+            rural_paths,
+            intermediate_path,
+        )
         return rural_paths
 
 

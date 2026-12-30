@@ -298,14 +298,14 @@ class FloodingSubHazards(RiskColumn):
 
     @classmethod
     def get_likelihood_map(cls) -> dict[int | str, float]:
-        """Return mapping of flooding risk categories to numerical likelihood values."""
+        """Return mapping of flooding risk categories to numerical likelihood values 1-5."""
         return {
-            0: 0,  # No risk areas stay 0
+            0: 1,  # No risk areas stay at 1
             "Unavailable": np.nan,
-            "Very low": 0,  # Less than 0.1% chance of flooding
-            "Low": 0.1,  # 0.1% to 1% chance of flooding
-            "Medium": 1,  # 1% to 3.3% chance of flooding
-            "High": 3.3,  # Greater than 3.3% chance of flooding
+            "Very low": 2,  # Less than 0.1% chance of flooding
+            "Low": 3,  # 0.1% to 1% chance of flooding
+            "Medium": 4,  # 1% to 3.3% chance of flooding
+            "High": 5,  # Greater than 3.3% chance of flooding
         }
 
 
@@ -597,27 +597,27 @@ class IgnitionPotentialSubHazards(RiskColumn):
 
     def get_thresholds(self) -> dict[int, float]:
         """Return the thresholds for an ignition potential subhazard."""
-        return {
-            IgnitionPotentialSubHazards.IMD: {
-                1: 0.3,
-                2: 0.5,
-                3: 0.7,
-                4: 0.9,
-                5: 1.0
+        return { # TODO (DJ): Calibrate against whole north
+            IgnitionPotentialSubHazards.IMD: { # IMD area in m² per 1km cell
+                1: 0.0, # none
+                2: 50_000.0, # up to 5% of cell
+                3: 300_000.0, # up to 30% of cell
+                4: 700_000.0, # up to 70% of cell
+                5: 1_000_000.0, # up to 100% of cell
             },
-            IgnitionPotentialSubHazards.MINOR_ROADS: {
-                1: 0.3,
-                2: 0.5,
-                3: 0.7,
-                4: 0.9,
-                5: 1.0
+            IgnitionPotentialSubHazards.MINOR_ROADS: { # Minor roads length in m per 1km cell
+                1: 200.0, # almost none
+                2: 3_500.0, # low
+                3: 8_000.0, # moderate
+                4: 13_000.0, # high
+                5: 30_000.0 # very high (above observed max for LCR)
             },
             IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS: {
-                1: 0.3,
-                2: 0.5,
-                3: 0.7,
-                4: 0.9,
-                5: 1.0
+                1: 0.0, # none
+                2: 100.0, # low
+                3: 400.0, # moderate
+                4: 1_500.0, # high
+                5: 10_000.0 # very high (above observed max for LCR)
             },
         }[self]
 
@@ -625,9 +625,9 @@ class IgnitionPotentialSubHazards(RiskColumn):
     def get_weight(self) -> float:
         """Return the weight for an ignition potential subhazard."""
         return {
-            IgnitionPotentialSubHazards.IMD: 0.30,
-            IgnitionPotentialSubHazards.MINOR_ROADS: 0.35,
-            IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS: 0.35,
+            IgnitionPotentialSubHazards.IMD: 0.33,
+            IgnitionPotentialSubHazards.MINOR_ROADS: 0.33,
+            IgnitionPotentialSubHazards.RURAL_MOORLAND_PATHS: 0.34,
         }[self]
 
 

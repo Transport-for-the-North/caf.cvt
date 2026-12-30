@@ -1349,9 +1349,9 @@ def _extreme_heat_index(
         cmap_column=definitions.ExtremeWeatherSubHazards.EXTREME_HEAT,
     )
 
-    extreme_heat_index.to_file(
-        config.paths.extreme_heat_index_model_interim_output,
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        extreme_heat_index,
+        config.paths.extreme_heat_index_model_interim_output
     )
 
     return extreme_heat_index
@@ -1533,9 +1533,9 @@ def _cold_weather_index(
         cmap_column=definitions.ExtremeWeatherSubHazards.COLD_WEATHER,
     )
 
-    cold_weather_index.to_file(
-        config.paths.cold_weather_index_model_interim_output,
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        cold_weather_index,
+        config.paths.cold_weather_index_model_interim_output
     )
 
     return cold_weather_index
@@ -1726,9 +1726,9 @@ def _drought_index(
         cmap_column=definitions.ExtremeWeatherSubHazards.DROUGHT,
     )
 
-    drought_index.to_file(
-        config.paths.drought_index_model_interim_output,
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        drought_index,
+        config.paths.drought_index_model_interim_output
     )
 
     return drought_index
@@ -2040,9 +2040,9 @@ def _storm_index(
         cmap_column=definitions.ExtremeWeatherSubHazards.STORM,
     )
 
-    storm_index.to_file(
-        config.paths.storm_index_model_interim_output,
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        storm_index,
+        config.paths.storm_index_model_interim_output
     )
 
     return storm_index
@@ -2216,6 +2216,10 @@ def _wildfire_index(
                     validate="one_to_one"
                 )
 
+    cleaning_funcs.write_to_file(
+        fwi_index,
+        config.paths.fire_weather_index_model_interim_output,
+    )
 
     fuel_susceptibility = _calculate_fuel_susceptibility(
         config=config,
@@ -2226,10 +2230,10 @@ def _wildfire_index(
         ]],
     )
 
-    fuel_susceptibility.to_file(
-        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs"
-        "/fuel_susceptibility.gpkg",
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        fuel_susceptibility,
+        pathlib.Path("D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs")
+        / "fuel_susceptibility.gpkg",
     )
 
     ignition_potential = _calculate_ignition_potential(
@@ -2241,10 +2245,10 @@ def _wildfire_index(
         ]],
     )
 
-    ignition_potential.to_file(
-        "D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs/" \
-        "ignition_potential.gpkg",
-        driver="GPKG"
+    cleaning_funcs.write_to_file(
+        ignition_potential,
+        pathlib.Path("D:/Climate Vulnerability Tool/Localisation/v3 - NPR/Data/model interim outputs")
+        / "ignition_potential.gpkg",
     )
 
     wildfire_index = functools.reduce(
@@ -2258,17 +2262,24 @@ def _wildfire_index(
     )
 
     for scenario in definitions.Scenarios:
-        wildfire_index[f"{definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY}_{scenario}"] = (
+        wildfire_index[
+            f"{definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.likelihood}_{scenario}"
+        ] = (
             wildfire_index[definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY]
         )
-        wildfire_index[f"{definitions.WildfireSubHazards.IGNITION_POTENTIAL}_{scenario}"] = (
+        wildfire_index[
+            f"{definitions.WildfireSubHazards.IGNITION_POTENTIAL.likelihood}_{scenario}"
+        ] = (
             wildfire_index[definitions.WildfireSubHazards.IGNITION_POTENTIAL]
         )
         wildfire_index[
             f"{definitions.ExtremeWeatherSubHazards.WILDFIRE.intensity}_{scenario}"
         ] = fwi_index[
-                f"{definitions.WildfireSubHazards.FWI.likelihood}_{scenario}"
+                f"{definitions.WildfireSubHazards.FIRE_WEATHER_INDEX.likelihood}_{scenario}"
             ]
+
+    # TODO (DJ): Wildfire frequency appears static due to static nature of fuel susceptibility
+    # and ignition potential, this may be misleading
 
     wildfire_index = calculate_composite_score(
         wildfire_index,
@@ -2277,12 +2288,14 @@ def _wildfire_index(
         weights=definitions.WildfireSubHazards.get_wildfire_frequency_weights()
     )
 
-    wildfire_index[definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency] = pd.cut(
-        wildfire_index[definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency],
-        bins=_SCORE_BINS,
-        labels=_SCORE_LABELS,
-        include_lowest=True,
-    ).astype(int)
+    for scenario in definitions.Scenarios:
+        col = f"{definitions.ExtremeWeatherSubHazards.WILDFIRE.frequency}_{scenario}"
+        wildfire_index[col] = pd.cut(
+            wildfire_index[col],
+            bins=_SCORE_BINS,
+            labels=_SCORE_LABELS,
+            include_lowest=True,
+        ).astype(int)
 
     wildfire_index = ccra_matrix_calculate(
         wildfire_index,
@@ -2322,9 +2335,9 @@ def _wildfire_index(
         cmap_column=definitions.ExtremeWeatherSubHazards.WILDFIRE,
     )
 
-    wildfire_index.to_file(
+    cleaning_funcs.write_to_file(
+        wildfire_index,
         config.paths.wildfire_index_model_interim_output,
-        driver="GPKG"
     )
 
     return wildfire_index
@@ -2404,7 +2417,7 @@ def _calculate_fuel_susceptibility(
         .map(
             definitions.WildfireSubHazards.FUEL_SUSCEPTIBILITY.get_fuel_susceptibility_map()
         )
-    )
+    ).fillna(1)
 
     return fuel_susceptibility
 
@@ -2456,6 +2469,7 @@ def _calculate_ignition_potential(
             else config.infrastructure.other.clean_rural_paths(
                 config.paths.raw_input,
                 config.boundary(),
+                config.paths.mm_paths_model_interim_output
             )
         ),
         reference_grid=ignition_grid,
@@ -2585,7 +2599,10 @@ def _imd_bottom_30(
     )
 
     imd_bottom_30 = imd_bottom_30.to_crs(definitions.BNG_CRS)
-    imd_bottom_30.to_file(output_path)
+    cleaning_funcs.write_to_file(
+        imd_bottom_30,
+        output_path
+    )
     return imd_bottom_30
 
 
@@ -2602,6 +2619,7 @@ def _classify_ignition_potential(
         lower = float(upper)
 
     return scores
+
 
 ### FLOODING
 
@@ -2697,8 +2715,6 @@ def _rasterize_and_stack_tiled(
     """Rasterize and stack flood layers using a tiled approach."""
     flooding_layers = _read_and_map_flooding_layers(flooding_paths)
 
-    scaling_params = _flooding_raster_min_max(flooding_layers)
-
     col_band_map = {}
     for col, (current_band, future_band) in definitions.FloodingBands.get_band_map().items():
         col_band_map[f"{col}_{definitions.Scenarios.CURRENT}"] = current_band
@@ -2736,7 +2752,6 @@ def _rasterize_and_stack_tiled(
                     row_start=row_start,
                     raster_metadata=raster_metadata,
                     flooding_layers=flooding_layers,
-                    scaling_params=scaling_params,
                     col_band_map=col_band_map,
                     feature_range=feature_range,
                     flooding_weights=flooding_weights,
@@ -2762,7 +2777,6 @@ def _process_raster_flooding_tile(
     *,
     raster_metadata: dict[str, int | rasterio.Affine],
     flooding_layers: dict[str, gpd.GeoDataFrame],
-    scaling_params: dict[definitions.FloodingSubHazards, tuple[float, float]],
     col_band_map: dict[str, int],
     feature_range: tuple[float, float],
     flooding_weights: dict[definitions.RiskColumn, float],
@@ -2789,7 +2803,6 @@ def _process_raster_flooding_tile(
             flooding_layer_name=flooding_layer_name,
             window=window,
             raster_metadata=raster_metadata,
-            scaling_params=scaling_params,
             feature_range=feature_range,
             col_band_map=col_band_map,
             tile_stack=tile_stack,
@@ -2812,7 +2825,6 @@ def _rasterize_write_flooding_layer(
     *,
     window: rasterio.windows.Window,
     raster_metadata: dict,
-    scaling_params: dict,
     feature_range: tuple[float, float],
     col_band_map: dict[str, int],
     tile_stack: np.ndarray,
@@ -2820,26 +2832,12 @@ def _rasterize_write_flooding_layer(
     tile_transform: rasterio.Affine,
 ) -> np.ndarray:
     """Rasterize a single flooding layer, write to file, and update the tile stack."""
-    flooding_type = (
-        flooding_layer_name # TODO (DJ): Update to work with multiple scenarios
-        .replace(f"_{definitions.Scenarios.CURRENT}", "")
-        .replace(f"_{definitions.Scenarios.FUTURE_2DEG}", "")
-    )
     tile_geom = shapely.geometry.box(
         *(rasterio.windows.bounds(window, raster_metadata["transform"]))
     )
     flooding_layer_tile = flooding_layer[flooding_layer.intersects(tile_geom)].copy()
     if flooding_layer_tile.empty:
         return tile_stack
-
-    flooding_layer_tile[flooding_layer_name] = (  # Min-max scaling
-        (flooding_layer_tile[flooding_layer_name] - scaling_params[flooding_type][0])
-        / (scaling_params[flooding_type][1] - scaling_params[flooding_type][0])
-    )
-    flooding_layer_tile[flooding_layer_name] = (
-        flooding_layer_tile[flooding_layer_name] * (feature_range[1] - feature_range[0])
-        + feature_range[0]
-    )
 
     band = col_band_map[flooding_layer_name]
 
@@ -2870,7 +2868,7 @@ def _calculate_composite_flooding_raster(
     dst: rasterio.io.DatasetWriter,
     window: rasterio.windows.Window,
 ) -> None:
-    """Calculate and write the composite flooding raster for the current tile."""
+    """Calculate and write CCRA-matrix flooding composite raster for the current tile."""
     if np.isnan(tile_stack).all():
         return
 
@@ -2879,12 +2877,22 @@ def _calculate_composite_flooding_raster(
     surface_current_tile = tile_stack[definitions.FloodingBands.SURFACE_CURRENT.value]
     surface_future_tile = tile_stack[definitions.FloodingBands.SURFACE_FUTURE.value]
 
+
     composite_current = (
         rivers_current_tile * flooding_weights[definitions.FloodingSubHazards.RIVERS_SEA]
         + surface_current_tile * flooding_weights[
             definitions.FloodingSubHazards.SURFACE_WATER
         ]
     )
+
+    clipped = np.full(composite_current.shape, np.nan, dtype="float32")
+    valid = np.isfinite(composite_current)
+    if valid.any():
+        clipped[valid] = (
+            np.digitize(
+                np.clip(composite_current[valid], feature_range[0], feature_range[1])
+            )
+        )
 
     composite_future = (
         rivers_future_tile * flooding_weights[definitions.FloodingSubHazards.RIVERS_SEA]
@@ -2911,32 +2919,6 @@ def _calculate_composite_flooding_raster(
         indexes=definitions.FloodingBands.FLOODING_FUTURE.value + 1,
         window=window
     )
-
-
-def _flooding_raster_min_max(
-    flooding_layers: dict[str, gpd.GeoDataFrame],
-) -> dict[definitions.FloodingSubHazards, tuple[float, float]]:
-    scaling_params = {}
-    for risk_col in definitions.FloodingSubHazards:
-        combined_min = min(
-            flooding_layers[f"{risk_col}_{definitions.Scenarios.CURRENT}"][
-                f"{risk_col}_{definitions.Scenarios.CURRENT}"
-            ].min(),
-            flooding_layers[f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"][
-                f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"
-            ].min(),
-        )
-        combined_max = max(
-            flooding_layers[f"{risk_col}_{definitions.Scenarios.CURRENT}"][
-                f"{risk_col}_{definitions.Scenarios.CURRENT}"
-            ].max(),
-            flooding_layers[f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"][
-                f"{risk_col}_{definitions.Scenarios.FUTURE_2DEG}"
-            ].max(),
-        )
-        scaling_params[risk_col] = (combined_min, combined_max)
-
-    return scaling_params
 
 
 def _flooding_index_vector(
